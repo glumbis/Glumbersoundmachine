@@ -64,6 +64,8 @@ Output: `dist\GlumberLordSoundCombine.exe` (64-bit). `native\rnnoise.dll` is pre
 
 Settings are saved to `%APPDATA%\GlumberLordSoundCombine\settings.txt`. The app never touches the network.
 
+**Something broke?** The app keeps a diagnostics log at `%LOCALAPPDATA%\GlumberLordSoundCombine\log.txt`. In the app, Settings → Troubleshooting → **Copy debug info** copies it together with your Windows version and audio devices, so it can be sent to whoever is debugging. Window glitches? Turn on **Safe graphics mode** there.
+
 ## Licenses
 
 GlumberLordSoundCombine includes [RNNoise](https://github.com/xiph/rnnoise) (BSD 3-Clause, © Xiph.Org Foundation, Mozilla, Amazon, Jean-Marc Valin and others). See [`native/THIRD-PARTY-LICENSES.txt`](native/THIRD-PARTY-LICENSES.txt), also available in the app under Settings → Licenses.

@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -22,12 +23,36 @@ namespace GlumberLord
 {
     static class Program
     {
-        public const string Version = "1.3";
+        public const string Version = "1.3.1";
+        public static readonly string SafeGraphicsFlag = System.IO.Path.Combine(Log.Dir, "safe-graphics");
 
         [STAThread]
         static void Main()
         {
+            Thread.CurrentThread.Name = "UI";
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+            {
+                Log.Crash("fatal", e.ExceptionObject);
+                try { MessageBox.Show("GlumberLordSoundCombine hit an error it couldn't recover from and has to close.\n\nDetails were saved to:\n" + Log.FilePath, "GlumberLordSoundCombine", MessageBoxButton.OK, MessageBoxImage.Error); } catch { }
+            };
+            if (File.Exists(SafeGraphicsFlag)) RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+            ThreadPool.QueueUserWorkItem(_ => Log.Write("==== start ====\r\n" + Log.Environment(Version) + (File.Exists(SafeGraphicsFlag) ? "safe graphics: on\r\n" : "")));
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+            app.DispatcherUnhandledException += (s, e) =>
+            {
+                Log.Crash("UI", e.Exception);
+                e.Handled = true;
+                string m = e.Exception.ToString();
+                if (m.Contains("UCEERR") || m.Contains("RenderThread") || m.Contains("0x88980406") || m.Contains("0x8898009B"))
+                {
+                    // graphics driver gave up: come back in software rendering
+                    try { File.WriteAllText(SafeGraphicsFlag, "1"); } catch { }
+                    try { Process.Start(System.Reflection.Assembly.GetExecutingAssembly().Location); } catch { }
+                    Environment.Exit(0);
+                }
+                var w = app.MainWindow as MainWindow;
+                if (w != null) w.Notify("Oops, something glitched. It's saved in the log (Settings 2192 Troubleshooting). Floppa kept the app alive.");
+            };
             app.Resources.MergedDictionaries.Add((ResourceDictionary)LoadXaml("Theme.xaml"));
             app.Resources["FloppaFace"] = Img("floppa-face.png");
             app.Resources["Glumbus"] = Img("glumbus.png");
@@ -141,7 +166,7 @@ namespace GlumberLord
             mixer.Message += m => Dispatcher.BeginInvoke(new Action(() => { if (!m.StartsWith("Live!")) ShowToast(m); }));
             mixer.Failed += m => Dispatcher.BeginInvoke(new Action(() => { ShowToast("Stopped: " + m); SetLive(false); }));
             restartTimer.Tick += (s, e) => { restartTimer.Stop(); if (live) StartMixer(); };
-            pollTimer.Tick += (s, e) => { if (IsActive && !sheetOpen && !pickerOpen) RefreshSources(false); };
+            pollTimer.Tick += (s, e) => { if (IsActive) PollInBackground(); };
             toastTimer.Tick += (s, e) => { toastTimer.Stop(); HideToast(); };
             CompositionTarget.Rendering += OnFrame;
 
@@ -158,7 +183,7 @@ namespace GlumberLord
                 string au;
                 if (settings.TryGetValue("autostart", out au) && au == "1") GoLive();
             };
-            Activated += (s, e) => RefreshSources(false);
+            Activated += (s, e) => PollInBackground();
         }
 
         T F<T>(string name) where T : class { return root.FindName(name) as T; }
@@ -209,7 +234,11 @@ namespace GlumberLord
             versionText.Text = "GlumberLordSoundCombine " + Program.Version;
 
             body.SizeChanged += (s, e) => body.Clip = new RectangleGeometry(new Rect(body.RenderSize), 20, 20);
-            F<Grid>("TitleBar").MouseLeftButtonDown += (s, e) => { if (e.ClickCount == 1) DragMove(); };
+            F<Grid>("TitleBar").MouseLeftButtonDown += (s, e) =>
+            {
+                // DragMove throws if the button is already up (touch, pen, very quick clicks)
+                if (e.ClickCount == 1 && e.LeftButton == MouseButtonState.Pressed) try { DragMove(); } catch (InvalidOperationException) { }
+            };
             F<Button>("CloseButton").Click += (s, e) => Close();
             F<Button>("MinButton").Click += (s, e) => WindowState = WindowState.Minimized;
             F<Button>("SettingsButton").Click += (s, e) => OpenSheet(true);
@@ -259,6 +288,22 @@ namespace GlumberLord
             F<Button>("OpenDiscordConnections").Click += (s, e) => Open("discord://");
             F<Button>("WebsiteLink").Click += (s, e) => Open("https://glumbis.github.io/Glumbersoundmachine/");
             F<Button>("LicenseLink").Click += (s, e) => ShowLicenses();
+            F<Button>("CopyDebug").Click += (s, e) => CopyDebugInfo();
+            F<Button>("OpenLogs").Click += (s, e) => { try { System.IO.Directory.CreateDirectory(Log.Dir); } catch { } Open(Log.Dir); };
+            var safe = F<CheckBox>("SafeGraphics");
+            safe.IsChecked = File.Exists(Program.SafeGraphicsFlag);
+            RoutedEventHandler safeChanged = (s, e) =>
+            {
+                try
+                {
+                    if (safe.IsChecked == true) File.WriteAllText(Program.SafeGraphicsFlag, "1");
+                    else if (File.Exists(Program.SafeGraphicsFlag)) File.Delete(Program.SafeGraphicsFlag);
+                    ShowToast("Saved. Restart the app to apply it.");
+                }
+                catch (Exception ex) { ShowToast("Couldn't save: " + ex.Message); }
+            };
+            safe.Checked += safeChanged;
+            safe.Unchecked += safeChanged;
         }
 
         // =================== sources ===================
@@ -289,20 +334,10 @@ namespace GlumberLord
 
             var runningApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in Process.GetProcesses()) { try { runningApps.Add(p.ProcessName); } catch { } finally { p.Dispose(); } }
-            foreach (var kv in settings)
-                if (kv.Key.StartsWith("src:A|") && kv.Value.StartsWith("1"))
-                {
-                    string name = kv.Key.Substring(6);
-                    if (!apps.Exists(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase))) apps.Add(name);
-                }
-            apps.Sort(StringComparer.OrdinalIgnoreCase);
-
-            var sig = new StringBuilder();
-            foreach (var d in inputs) sig.Append(d.Id).Append(';');
-            foreach (var d in outs) sig.Append(d.Id).Append(';');
-            foreach (var a in apps) sig.Append(a.ToLowerInvariant()).Append(';');
-            if (!force && sig.ToString() == signature) return;
-            signature = sig.ToString();
+            apps = MergeApps(apps, SavedApps());
+            string sigNow = Signature(inputs, outs, apps);
+            if (!force && sigNow == signature) return;
+            signature = sigNow;
 
             if (rows.Count > 0) SaveSettings();
             settings = LoadSettings();
@@ -386,22 +421,81 @@ namespace GlumberLord
         ImageSource AppIcon(string app)
         {
             ImageSource img;
-            if (iconCache.TryGetValue(app, out img)) return img;
-            img = null;
+            lock (iconCache) if (iconCache.TryGetValue(app, out img)) return img;
+            img = LoadIcon(app);
+            if (img != null) lock (iconCache) iconCache[app] = img;
+            return img;
+        }
+
+        /// <summary>Thread-safe: extracts and freezes an app's icon (null if not possible).</summary>
+        static ImageSource LoadIcon(string app)
+        {
             try
             {
                 string path = AppCapture.GetExePath(app);
-                if (path != null)
-                    using (var ico = System.Drawing.Icon.ExtractAssociatedIcon(path))
-                    {
-                        var bs = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                        bs.Freeze();
-                        img = bs;
-                    }
+                if (path == null) return null;
+                using (var ico = System.Drawing.Icon.ExtractAssociatedIcon(path))
+                {
+                    if (ico == null) return null;
+                    var bs = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                    bs.Freeze();
+                    return bs;
+                }
             }
-            catch { }
-            if (img != null) iconCache[app] = img;
-            return img;
+            catch { return null; }
+        }
+
+        // ---- background refresh: enumerate devices/apps off the UI thread, rebuild only on change ----
+        volatile bool polling;
+
+        void PollInBackground()
+        {
+            if (polling || sheetOpen || pickerOpen) return;
+            polling = true;
+            var saved = SavedApps();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string sig = null;
+                try
+                {
+                    var inputs = Wasapi.ListDevices(EDataFlow.Capture);
+                    var outs = Wasapi.ListDevices(EDataFlow.Render);
+                    var apps = appsSupported ? AppCapture.ListAudioApps() : new List<string>();
+                    sig = Signature(inputs, outs, MergeApps(apps, saved));
+                }
+                catch (Exception ex) { Log.Crash("background refresh", ex); }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    polling = false;
+                    if (sig != null && sig != signature) RefreshSources(true);
+                }));
+            });
+        }
+
+        List<string> SavedApps()
+        {
+            var list = new List<string>();
+            foreach (var kv in settings)
+                if (kv.Key.StartsWith("src:A|") && kv.Value.StartsWith("1")) list.Add(kv.Key.Substring(6));
+            return list;
+        }
+
+        static List<string> MergeApps(List<string> apps, List<string> saved)
+        {
+            var all = new List<string>(apps);
+            foreach (var name in saved)
+                if (!all.Exists(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase))) all.Add(name);
+            all.Sort(StringComparer.OrdinalIgnoreCase);
+            return all;
+        }
+
+        static string Signature(List<AudioDeviceInfo> inputs, List<AudioDeviceInfo> outs, List<string> apps)
+        {
+            var sig = new StringBuilder();
+            foreach (var d in inputs) sig.Append(d.Id).Append(';');
+            foreach (var d in outs) sig.Append(d.Id).Append(';');
+            foreach (var a in apps) sig.Append(a.ToLowerInvariant()).Append(';');
+            return sig.ToString();
         }
 
         UIElement Empty(string text)
@@ -722,7 +816,14 @@ namespace GlumberLord
             stateSub.Text = sub;
         }
 
+        bool frameErrorLogged;
         void OnFrame(object sender, EventArgs e)
+        {
+            try { Frame(); }
+            catch (Exception ex) { if (!frameErrorLogged) { frameErrorLogged = true; Log.Crash("frame", ex); } }
+        }
+
+        void Frame()
         {
             if (!live || !mixer.Running)
             {
@@ -843,8 +944,37 @@ namespace GlumberLord
         void BuildPicker()
         {
             pickerList.Children.Clear();
-            List<AppCapture.OpenApp> apps;
-            try { apps = AppCapture.ListOpenApps(); } catch (Exception ex) { ShowToast("Couldn't list apps: " + ex.Message); return; }
+            pickerList.Children.Add(new TextBlock { Text = "Looking for open apps…", Foreground = Res("Muted"), FontSize = 12, Margin = new Thickness(4, 6, 0, 0) });
+            // enumerating processes + icons can be slow: do it off the UI thread
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                List<AppCapture.OpenApp> apps = null;
+                string error = null;
+                var icons = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    apps = AppCapture.ListOpenApps();
+                    foreach (var a in apps)
+                    {
+                        ImageSource cached;
+                        lock (iconCache) iconCache.TryGetValue(a.Process, out cached);
+                        icons[a.Process] = cached ?? LoadIcon(a.Process);
+                    }
+                }
+                catch (Exception ex) { error = ex.Message; Log.Crash("app picker", ex); }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!pickerOpen) return;
+                    lock (iconCache) foreach (var kv in icons) if (kv.Value != null) iconCache[kv.Key] = kv.Value;
+                    FillPicker(apps, error);
+                }));
+            });
+        }
+
+        void FillPicker(List<AppCapture.OpenApp> apps, string error)
+        {
+            pickerList.Children.Clear();
+            if (error != null) { pickerList.Children.Add(Empty("Couldn't list apps: " + error)); return; }
             if (apps.Count == 0) pickerList.Children.Add(Empty("No open apps found."));
             int i = 0;
             foreach (var app in apps)
@@ -944,6 +1074,19 @@ namespace GlumberLord
                 }
         }
 
+        public void Notify(string text) { ShowToast(text); }
+
+        void CopyDebugInfo()
+        {
+            try
+            {
+                string info = Log.Environment(Program.Version) + "\r\n--- recent log ---\r\n" + Log.Tail(150);
+                Clipboard.SetText(info);
+                ShowToast("Debug info copied. Paste it in a message to whoever gave you the app.");
+            }
+            catch (Exception ex) { ShowToast("Couldn't copy: " + ex.Message); }
+        }
+
         void ShowLicenses()
         {
             try
@@ -1039,7 +1182,7 @@ namespace GlumberLord
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
         {
             if (rows.Count > 0) SaveSettings();
-            mixer.Stop();
+            mixer.Stop(3000);
             CompositionTarget.Rendering -= OnFrame;
             try { UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyId); } catch { }
             base.OnClosing(e);

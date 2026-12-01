@@ -116,9 +116,12 @@ namespace GlumberLord
     {
         public readonly SourceConfig Config;
         public StereoRing Ring;
-        public bool Dead;
-        public bool Waiting;          // app not running yet: retried quietly
+        public volatile bool Dead;
+        public volatile bool Waiting;     // app source not connected: the opener thread keeps trying
+        public volatile bool Ready;       // opener finished connecting; audio thread takes over
         public bool Primed;
+        public string LastError;
+        public string FormatText { get { return fmt == null ? "?" : fmt.ToString(); } }
 
         IAudioClient client;
         IAudioCaptureClient capture;
@@ -160,23 +163,29 @@ namespace GlumberLord
         {
             int pid = AppCapture.FindRootProcess(Config.App);
             if (pid == 0) throw new InvalidOperationException(Config.App + " isn't running");
-            client = AppCapture.ActivateProcessLoopback(pid);
             int flags = Wasapi.StreamFlagsLoopback | AppCapture.StreamFlagsEventCallback;
             int hr = 0;
-            foreach (bool useFloat in new[] { true, false })
+            // try float at the output rate, then 16-bit at the output rate, then 16-bit 48 kHz;
+            // each attempt gets a fresh client (a client that failed Initialize can't be reused)
+            var attempts = new[] { new { F = true, R = outRate }, new { F = false, R = outRate }, new { F = false, R = 48000 } };
+            foreach (var at in attempts)
             {
-                IntPtr pf = AppCapture.MakeFormat(useFloat, outRate);
+                if (client != null) { try { Marshal.ReleaseComObject(client); } catch { } client = null; }
+                client = AppCapture.ActivateProcessLoopback(pid);
+                IntPtr pf = AppCapture.MakeFormat(at.F, at.R);
                 try
                 {
                     hr = client.Initialize(Wasapi.ShareModeShared, flags, 2000000, 0, pf, IntPtr.Zero);
                     if (hr >= 0) { fmt = SampleFormat.FromPointer(pf); break; }
+                    Log.Write("app capture '" + Config.App + "' rejected " + (at.F ? "float" : "16-bit") + " " + at.R + " Hz (0x" + hr.ToString("X8") + ")");
                 }
                 finally { Marshal.FreeHGlobal(pf); }
             }
             Wasapi.Check(hr, "Initialize app capture '" + Config.App + "'");
             // event mode is required for process loopback; we still just poll, the event is only signalled
             wakeEvent = CreateEvent(IntPtr.Zero, false, false, null);
-            client.SetEventHandle(wakeEvent);
+            if (wakeEvent == IntPtr.Zero) throw new InvalidOperationException("CreateEvent failed");
+            Wasapi.Check(client.SetEventHandle(wakeEvent), "SetEventHandle");
             Guid iid = Wasapi.IID_IAudioCaptureClient;
             object o;
             Wasapi.Check(client.GetService(ref iid, out o), "GetService(app capture)");
@@ -189,13 +198,17 @@ namespace GlumberLord
         public unsafe void Pump()
         {
             if (Dead) return;
-            while (true)
+            // bounded: a device that keeps reporting packets must never trap the audio thread
+            for (int guard = 0; guard < 64; guard++)
             {
                 uint packet;
                 Wasapi.Check(capture.GetNextPacketSize(out packet), "GetNextPacketSize");
                 if (packet == 0) break;
                 IntPtr data; uint frames, flags; ulong a, b;
-                Wasapi.Check(capture.GetBuffer(out data, out frames, out flags, out a, out b), "GetBuffer");
+                int hr = capture.GetBuffer(out data, out frames, out flags, out a, out b);
+                Wasapi.Check(hr, "GetBuffer");
+                if (hr == 0x08890001 || frames == 0) { if (frames > 0) capture.ReleaseBuffer(frames); break; } // AUDCLNT_S_BUFFER_EMPTY
+                if (data == IntPtr.Zero && (flags & Wasapi.BufferFlagsSilent) == 0) { capture.ReleaseBuffer(frames); break; }
                 int n = (int)frames;
                 if (tmp.Length < n * 2) tmp = new float[n * 2];
                 if ((flags & Wasapi.BufferFlagsSilent) != 0) Array.Clear(tmp, 0, n * 2);
@@ -221,7 +234,7 @@ namespace GlumberLord
         {
             voice = new StereoResampler(fmt.SampleRate, 48000);
             voiceOut = new StereoResampler(48000, outRate);
-            if (Rnnoise.Available) denoiser = new Denoiser();
+            if (Rnnoise.Available) { var d = new Denoiser(); if (d.Ok) denoiser = d; }
         }
 
         void PumpVoice(int n)
@@ -285,7 +298,7 @@ namespace GlumberLord
 
         unsafe float Read(byte* q)
         {
-            if (fmt.IsFloat) return *(float*)q;
+            if (fmt.IsFloat) return fmt.BytesPerSample == 8 ? (float)*(double*)q : *(float*)q;
             switch (fmt.BytesPerSample)
             {
                 case 2: return *(short*)q / 32768f;
@@ -298,10 +311,14 @@ namespace GlumberLord
         public void Close()
         {
             try { if (client != null) client.Stop(); } catch { }
-            if (capture != null) { Marshal.ReleaseComObject(capture); capture = null; }
-            if (client != null) { Marshal.ReleaseComObject(client); client = null; }
+            try { if (capture != null) Marshal.ReleaseComObject(capture); } catch { }
+            capture = null;
+            try { if (client != null) Marshal.ReleaseComObject(client); } catch { }
+            client = null;
+            // the event is closed only after the client that signals it is gone
             if (wakeEvent != IntPtr.Zero) { CloseHandle(wakeEvent); wakeEvent = IntPtr.Zero; }
-            if (denoiser != null) { denoiser.Dispose(); denoiser = null; }
+            try { if (denoiser != null) denoiser.Dispose(); } catch { }
+            denoiser = null;
         }
     }
 
@@ -314,58 +331,123 @@ namespace GlumberLord
         public event Action<string> Failed;    // engine stopped because of an error
         public volatile float MasterVolume = 1f;
         public volatile bool Earrape;          // the funny button: bass boost + huge gain + hard clip + crunch
-        float bassL, bassR;
 
-        Thread thread;
-        volatile bool running;
-        List<SourceConfig> configs;
-        string outputId;
-        float[] levels = new float[0];
+        /// <summary>Everything one engine run owns. A run that is slow to stop can never touch the next one.</summary>
+        class RunState
+        {
+            public volatile bool Active = true;
+            public List<SourceConfig> Configs;
+            public string OutputId;
+            public float[] Levels;
+            public Thread Thread;
+            public float BassL, BassR;
+        }
+
+        RunState current;
         readonly object levelGate = new object();
 
-        public bool Running { get { return running; } }
+        public bool Running { get { var r = current; return r != null && r.Active; } }
 
         public void Start(List<SourceConfig> sources, string outputDeviceId)
         {
-            if (running) return;
-            configs = new List<SourceConfig>(sources);
-            outputId = outputDeviceId;
-            lock (levelGate) levels = new float[configs.Count + 1];
-            running = true;
-            thread = new Thread(Run) { IsBackground = true, Name = "GlumberMixer", Priority = ThreadPriority.Highest };
-            thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
+            if (Running) return;
+            var r = new RunState
+            {
+                Configs = new List<SourceConfig>(sources),
+                OutputId = outputDeviceId,
+                Levels = new float[sources.Count + 1]
+            };
+            r.Thread = new Thread(() => RunSafe(r)) { IsBackground = true, Name = "GlumberMixer", Priority = ThreadPriority.Highest };
+            r.Thread.SetApartmentState(ApartmentState.MTA);
+            current = r;
+            r.Thread.Start();
         }
 
-        public void Stop()
+        /// <summary>Signals the run to stop. Waits briefly; a slow run finishes on its own and can't affect the next.</summary>
+        public void Stop(int waitMs = 400)
         {
-            running = false;
-            if (thread != null) { thread.Join(2000); thread = null; }
+            var r = current;
+            current = null;
+            if (r == null) return;
+            r.Active = false;
+            if (!r.Thread.Join(waitMs)) Log.Write("previous engine run still stopping in the background");
         }
 
         /// <summary>Peak levels since last call: one per source, then master.</summary>
         public float[] TakeLevels()
         {
+            var r = current;
+            if (r == null) return new float[0];
             lock (levelGate)
             {
-                var copy = (float[])levels.Clone();
-                Array.Clear(levels, 0, levels.Length);
+                var copy = (float[])r.Levels.Clone();
+                Array.Clear(r.Levels, 0, r.Levels.Length);
                 return copy;
             }
         }
 
-        void Say(string s) { var h = Message; if (h != null) h(s); }
+        void Say(RunState r, string s)
+        {
+            Log.Write(s);
+            if (current != r) return;
+            var h = Message;
+            if (h != null) try { h(s); } catch (Exception ex) { Log.Crash("Message handler", ex); }
+        }
 
-        unsafe void Run()
+        void RunSafe(RunState r)
+        {
+            string error = null;
+            try { Run(r); }
+            catch (Exception ex) { Log.Crash("mixer", ex); error = ex.Message; }
+            r.Active = false;
+            if (error != null && current == r)
+            {
+                var h = Failed;
+                if (h != null) try { h(error); } catch (Exception ex) { Log.Crash("Failed handler", ex); }
+            }
+        }
+
+        /// <summary>Connects app sources (Spotify...) in the background so the audio thread never blocks on it.</summary>
+        void AppOpener(RunState r, List<CaptureSource> sources, int rate)
+        {
+            try
+            {
+                while (r.Active)
+                {
+                    foreach (var s in sources)
+                    {
+                        if (!r.Active) break;
+                        if (!s.Waiting || s.Ready) continue;
+                        try
+                        {
+                            s.Open(rate);
+                            s.Waiting = false;
+                            s.LastError = null;
+                            s.Ready = true;              // hand over to the audio thread
+                            Log.Write("connected to app '" + s.Config.App + "' (" + s.FormatText + ")");
+                        }
+                        catch (Exception ex)
+                        {
+                            s.Close();
+                            if (s.LastError != ex.Message) { s.LastError = ex.Message; Log.Write("app '" + s.Config.App + "' not connected yet: " + ex.Message); }
+                        }
+                    }
+                    for (int i = 0; i < 20 && r.Active; i++) Thread.Sleep(100);
+                }
+            }
+            catch (Exception ex) { Log.Crash("app opener", ex); }
+        }
+
+        unsafe void Run(RunState r)
         {
             timeBeginPeriod(1);
             var sources = new List<CaptureSource>();
             IAudioClient outClient = null;
             IAudioRenderClient render = null;
-            string error = null;
+            Thread opener = null;
             try
             {
-                outClient = Wasapi.ActivateClient(outputId);
+                outClient = Wasapi.ActivateClient(r.OutputId);
                 IntPtr pf;
                 Wasapi.Check(outClient.GetMixFormat(out pf), "GetMixFormat(output)");
                 SampleFormat ofmt;
@@ -381,47 +463,56 @@ namespace GlumberLord
                 object o;
                 Wasapi.Check(outClient.GetService(ref iid, out o), "GetService(render)");
                 render = (IAudioRenderClient)o;
+                Log.Write("output ready: " + ofmt + ", buffer " + bufFrames + " frames, " + r.Configs.Count + " source(s)");
 
                 int rate = ofmt.SampleRate;
-                for (int i = 0; i < configs.Count; i++)
+                bool anyApp = false;
+                foreach (var cfg in r.Configs)
                 {
-                    var cs = new CaptureSource(configs[i]);
+                    var cs = new CaptureSource(cfg);
                     sources.Add(cs);
-                    if (configs[i].Loopback && configs[i].Id == outputId)
+                    if (cfg.Loopback && cfg.Id == r.OutputId)
                     {
                         cs.Dead = true;
-                        Say("Skipped '" + configs[i].Name + "': it's the output device itself (that would echo forever).");
+                        Say(r, "Skipped '" + cfg.Name + "': it's the output device itself (that would echo forever).");
                         continue;
                     }
-                    try { cs.Open(rate); }
+                    if (cfg.App != null) { cs.Dead = true; cs.Waiting = true; anyApp = true; continue; }
+                    try { cs.Open(rate); Log.Write("opened '" + cfg.Name + "' (" + cs.FormatText + ")"); }
                     catch (Exception ex)
                     {
                         cs.Dead = true; cs.Close();
-                        if (configs[i].App != null) cs.Waiting = true;
-                        else Say("Could not open '" + configs[i].Name + "': " + ex.Message);
+                        Say(r, "Could not open '" + cfg.Name + "': " + ex.Message);
                     }
+                }
+                if (anyApp)
+                {
+                    opener = new Thread(() => AppOpener(r, sources, rate)) { IsBackground = true, Name = "GlumberAppOpener" };
+                    opener.SetApartmentState(ApartmentState.MTA);
+                    opener.Start();
                 }
 
                 Wasapi.Check(outClient.Start(), "Start output");
-                Say("Live! Mixing " + sources.FindAll(s => !s.Dead).Count + " source(s) into your fake mic (" + ofmt + ").");
+                Say(r, "Live! Mixing " + sources.Count + " source(s) into your fake mic (" + ofmt + ").");
 
-                int target = rate * 50 / 1000;        // keep ~50 ms queued at the output
-                int prime = rate * 25 / 1000;         // per-source jitter cushion
-                int tooMuch = rate * 200 / 1000;      // drift guard
+                int target = Math.Max(1, rate * 50 / 1000);   // keep ~50 ms queued at the output
+                int prime = rate * 25 / 1000;                  // per-source jitter cushion
+                int tooMuch = rate * 200 / 1000;               // drift guard
                 var mix = new float[(int)bufFrames * 2];
-                int lastRetry = Environment.TickCount;
 
-                while (running)
+                while (r.Active)
                 {
                     foreach (var s in sources)
                     {
+                        if (s.Ready) { s.Primed = false; s.Ready = false; s.Dead = false; }
                         if (s.Dead) continue;
                         try { s.Pump(); }
                         catch (Exception ex)
                         {
-                            s.Dead = true; s.Close();
-                            if (s.Config.App != null) s.Waiting = true;   // app closed: wait for it to come back
-                            else Say("Lost '" + s.Config.Name + "': " + ex.Message);
+                            s.Dead = true;
+                            s.Close();
+                            if (s.Config.App != null) { Log.Write("lost app '" + s.Config.App + "': " + ex.Message + " (will reconnect)"); s.Waiting = true; }
+                            else Say(r, "Lost '" + s.Config.Name + "': " + ex.Message);
                         }
                     }
 
@@ -452,50 +543,45 @@ namespace GlumberLord
                             if (er)
                             {
                                 // ~150 Hz one-pole lowpass per channel = the bass we boost
-                                if ((i & 1) == 0) { bassL += 0.02f * (v - bassL); v += bassL * 5f; }
-                                else { bassR += 0.02f * (v - bassR); v += bassR * 5f; }
+                                if ((i & 1) == 0) { r.BassL += 0.02f * (v - r.BassL); v += r.BassL * 5f; }
+                                else { r.BassR += 0.02f * (v - r.BassR); v += r.BassR * 5f; }
                                 v *= 16f;                                   // +24 dB
                                 if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
                                 v = (float)Math.Round(v * 12f) / 12f;        // crunchy bitcrush
                                 v *= 0.95f;
                             }
                             if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
+                            if (float.IsNaN(v)) v = 0f;
                             mix[i] = v;
                             float a = v < 0 ? -v : v;
                             if (a > mpeak) mpeak = a;
                         }
                         peaks[sources.Count] = mpeak;
                         lock (levelGate)
-                            for (int i = 0; i < peaks.Length && i < levels.Length; i++)
-                                if (peaks[i] > levels[i]) levels[i] = peaks[i];
+                            for (int i = 0; i < peaks.Length && i < r.Levels.Length; i++)
+                                if (peaks[i] > r.Levels[i]) r.Levels[i] = peaks[i];
 
                         IntPtr dst;
                         Wasapi.Check(render.GetBuffer((uint)toWrite, out dst), "GetBuffer(render)");
                         WriteOut((byte*)dst, mix, toWrite, ofmt);
                         render.ReleaseBuffer((uint)toWrite, 0);
                     }
-                    if (Environment.TickCount - lastRetry > 2000)
-                    {
-                        lastRetry = Environment.TickCount;
-                        foreach (var s in sources)
-                            if (s.Waiting)
-                                try { s.Open(rate); s.Dead = false; s.Waiting = false; s.Primed = false; }
-                                catch { s.Close(); }
-                    }
                     Thread.Sleep(3);
                 }
             }
-            catch (Exception ex) { error = ex.Message; }
             finally
             {
-                foreach (var s in sources) s.Close();
+                r.Active = false;
+                // never close app sources while the opener may still be connecting one
+                bool openerDone = opener == null || opener.Join(15000);
+                if (!openerDone) Log.Write("app opener did not finish; leaving app sources to it");
+                foreach (var s in sources) if (s.Config.App == null || openerDone) s.Close();
                 if (outClient != null) { try { outClient.Stop(); } catch { } }
-                if (render != null) Marshal.ReleaseComObject(render);
-                if (outClient != null) Marshal.ReleaseComObject(outClient);
+                if (render != null) try { Marshal.ReleaseComObject(render); } catch { }
+                if (outClient != null) try { Marshal.ReleaseComObject(outClient); } catch { }
                 timeEndPeriod(1);
-                running = false;
+                Log.Write("engine run ended");
             }
-            if (error != null) { var h = Failed; if (h != null) h(error); }
         }
 
         static unsafe void WriteOut(byte* p, float[] mix, int frames, SampleFormat f)
@@ -509,7 +595,7 @@ namespace GlumberLord
                 {
                     float v = ch == 1 ? (L + R) * 0.5f : c == 0 ? L : c == 1 ? R : 0f;
                     byte* q = fr + c * bps;
-                    if (f.IsFloat) *(float*)q = v;
+                    if (f.IsFloat) { if (bps == 8) *(double*)q = v; else *(float*)q = v; }
                     else if (bps == 2) *(short*)q = (short)(v * 32767f);
                     else if (bps == 4) *(int*)q = (int)(v * 2147483647.0);
                     else if (bps == 3)
@@ -517,6 +603,7 @@ namespace GlumberLord
                         int s = (int)(v * 8388607f);
                         q[0] = (byte)s; q[1] = (byte)(s >> 8); q[2] = (byte)(s >> 16);
                     }
+                    else if (bps == 1) *q = (byte)(128 + (int)(v * 127f));
                 }
             }
         }

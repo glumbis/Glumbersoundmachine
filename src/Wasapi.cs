@@ -218,6 +218,28 @@ namespace GlumberLord
             return name;
         }
 
+        /// <summary>Mix format of a device as text, for the diagnostics log.</summary>
+        public static string DescribeFormat(string deviceId)
+        {
+            IAudioClient c = null;
+            try
+            {
+                c = ActivateClient(deviceId);
+                IntPtr pf;
+                if (c.GetMixFormat(out pf) < 0) return "no mix format";
+                try
+                {
+                    int tag = (ushort)Marshal.ReadInt16(pf, 0);
+                    string fmt;
+                    try { fmt = SampleFormat.FromPointer(pf).ToString(); } catch (Exception ex) { fmt = ex.Message; }
+                    return fmt + ", tag 0x" + tag.ToString("X") + ", block " + Marshal.ReadInt16(pf, 12);
+                }
+                finally { CoTaskMemFree(pf); }
+            }
+            catch (Exception ex) { return "error: " + ex.Message; }
+            finally { if (c != null) try { Marshal.ReleaseComObject(c); } catch { } }
+        }
+
         internal static IAudioClient ActivateClient(string deviceId)
         {
             return (IAudioClient)ActivateOn(deviceId, IID_IAudioClient);

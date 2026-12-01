@@ -172,6 +172,8 @@
       <p>It uses <a href="https://github.com/xiph/rnnoise">RNNoise</a>, the free and open-source noise-suppression network from Xiph.Org and Mozilla. It runs locally on your CPU and uses about 4% of one core. It's great for keyboards, fans, PC hum and background chatter. It only touches inputs you switch it on for, never Spotify.</p></details>
     <details><summary>Is it safe? What does it send where?</summary>
       <p>It never touches the internet. It's about 2,400 lines of C# and XAML you can read in the <a href="https://github.com/glumbis/Glumbersoundmachine/tree/main/src">src folder</a>, built with the C# compiler that ships with Windows (<code>build.cmd</code>). Settings are saved in <code>%APPDATA%\GlumberLordSoundCombine</code>.</p></details>
+    <details><summary>The app crashed or acts weird</summary>
+      <p>Open Settings (the gear) â <b>Troubleshooting</b> â <b>Copy debug info</b>, and send what it copies to whoever gave you the app. It lists your Windows version, audio devices and what the app was doing. If the window itself glitches, turn on <b>Safe graphics mode</b> there and restart the app.</p></details>
     <details><summary>Which Windows do I need?</summary>
       <p>Mics and devices work on Windows 10 and 11. Capturing a single app (Spotify etc.) needs Windows 11.</p></details>
   </section>

@@ -116,40 +116,59 @@ namespace GlumberLord
         {
             var names = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int self = Process.GetCurrentProcess().Id;
+            foreach (uint pid in SessionPids())
+            {
+                try
+                {
+                    using (var p = Process.GetProcessById((int)pid))
+                    {
+                        string name = p.ProcessName;
+                        if (Array.IndexOf(Never, name.ToLowerInvariant()) < 0 && seen.Add(name)) names.Add(name);
+                    }
+                }
+                catch { }
+            }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+
+        /// <summary>PIDs that own an audio session on any output (not system sounds, not us).</summary>
+        static HashSet<uint> SessionPids()
+        {
+            var pids = new HashSet<uint>();
+            uint self = (uint)Process.GetCurrentProcess().Id;
             foreach (var dev in Wasapi.ListDevices(EDataFlow.Render))
             {
+                IAudioSessionManager2 mgr = null;
                 IAudioSessionEnumerator en = null;
                 try
                 {
-                    var mgr = (IAudioSessionManager2)Wasapi.ActivateOn(dev.Id, IID_IAudioSessionManager2);
-                    if (mgr.GetSessionEnumerator(out en) < 0) continue;
+                    mgr = (IAudioSessionManager2)Wasapi.ActivateOn(dev.Id, IID_IAudioSessionManager2);
+                    if (mgr.GetSessionEnumerator(out en) < 0 || en == null) continue;
                     int n;
-                    en.GetCount(out n);
+                    if (en.GetCount(out n) < 0) continue;
                     for (int i = 0; i < n; i++)
                     {
                         IAudioSessionControl2 s;
                         if (en.GetSession(i, out s) < 0 || s == null) continue;
-                        uint pid;
-                        bool system = s.IsSystemSoundsSession() == 0;
-                        if (s.GetProcessId(out pid) >= 0 && pid != 0 && !system && pid != self)
+                        try
                         {
-                            try
-                            {
-                                string name = Process.GetProcessById((int)pid).ProcessName;
-                                if (Array.IndexOf(Never, name.ToLowerInvariant()) < 0 && seen.Add(name)) names.Add(name);
-                            }
-                            catch { }
+                            uint pid;
+                            bool system = s.IsSystemSoundsSession() == 0;
+                            if (s.GetProcessId(out pid) >= 0 && pid != 0 && !system && pid != self) pids.Add(pid);
                         }
-                        Marshal.ReleaseComObject(s);
+                        catch { }
+                        finally { try { Marshal.ReleaseComObject(s); } catch { } }
                     }
-                    Marshal.ReleaseComObject(mgr);
                 }
                 catch { }
-                finally { if (en != null) Marshal.ReleaseComObject(en); }
+                finally
+                {
+                    if (en != null) try { Marshal.ReleaseComObject(en); } catch { }
+                    if (mgr != null) try { Marshal.ReleaseComObject(mgr); } catch { }
+                }
             }
-            names.Sort(StringComparer.OrdinalIgnoreCase);
-            return names;
+            return pids;
         }
 
         public class OpenApp { public string Process; public string Display; public bool Playing; }
@@ -186,7 +205,7 @@ namespace GlumberLord
         public static string Describe(string process)
         {
             string d;
-            if (names.TryGetValue(process, out d)) return d;
+            lock (names) if (names.TryGetValue(process, out d)) return d;
             d = null;
             try
             {
@@ -195,7 +214,7 @@ namespace GlumberLord
             }
             catch { }
             if (string.IsNullOrWhiteSpace(d) || d.Length > 40) d = char.ToUpperInvariant(process[0]) + process.Substring(1);
-            else names[process] = d = d.Trim();
+            else { d = d.Trim(); lock (names) names[process] = d; }
             return d;
         }
 
@@ -219,6 +238,7 @@ namespace GlumberLord
             finally { CloseHandle(snap); }
 
             uint first = 0;
+            var roots = new List<uint>();
             foreach (var kv in exe)
             {
                 if (!string.Equals(kv.Value, name, StringComparison.OrdinalIgnoreCase)) continue;
@@ -227,9 +247,29 @@ namespace GlumberLord
                 string pexe;
                 if (!parent.TryGetValue(kv.Key, out p) || !exe.TryGetValue(p, out pexe) ||
                     !string.Equals(pexe, name, StringComparison.OrdinalIgnoreCase))
-                    return (int)kv.Key;
+                    roots.Add(kv.Key);
             }
-            return (int)first;
+            if (roots.Count == 0) return (int)first;
+            if (roots.Count == 1) return (int)roots[0];
+
+            // several separate instances: prefer the one that is actually making sound
+            try
+            {
+                var rootSet = new HashSet<uint>(roots);
+                foreach (uint pid in SessionPids())
+                {
+                    uint cur = pid;
+                    for (int hop = 0; hop < 64 && cur != 0; hop++)
+                    {
+                        if (rootSet.Contains(cur)) return (int)cur;
+                        uint up;
+                        if (!parent.TryGetValue(cur, out up) || up == cur) break;
+                        cur = up;
+                    }
+                }
+            }
+            catch { }
+            return (int)roots[roots.Count - 1];
         }
 
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -251,11 +291,16 @@ namespace GlumberLord
             finally { CloseHandle(h); }
         }
 
+        // requests Windows never answered: their memory and callback must stay alive forever (see below)
+        static readonly List<object> stuck = new List<object>();
+
         /// <summary>Activates an IAudioClient that captures only the given process tree.</summary>
         internal static IAudioClient ActivateProcessLoopback(int pid)
         {
             IntPtr blob = Marshal.AllocHGlobal(12);
             IntPtr pv = Marshal.AllocHGlobal(24);
+            bool pending = false;
+            IActivateAudioInterfaceAsyncOperation op = null;
             try
             {
                 Marshal.WriteInt32(blob, 0, 1);    // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
@@ -268,23 +313,34 @@ namespace GlumberLord
 
                 var handler = new ActivationHandler();
                 Guid iid = Wasapi.IID_IAudioClient;
-                IActivateAudioInterfaceAsyncOperation op;
                 Wasapi.Check(ActivateAudioInterfaceAsync(ProcessLoopbackPath, ref iid, pv, handler, out op), "ActivateAudioInterfaceAsync");
-                if (!handler.Done.WaitOne(5000)) throw new TimeoutException("Windows didn't answer the app-capture request");
+                pending = true;
+                if (!handler.Done.WaitOne(10000))
+                {
+                    // Windows may still read the request later: freeing it now would crash the whole app.
+                    lock (stuck) stuck.Add(handler);
+                    op = null;
+                    throw new TimeoutException("Windows didn't answer the app-capture request");
+                }
+                pending = false;
                 int hr;
                 object o;
                 Wasapi.Check(op.GetActivateResult(out hr, out o), "GetActivateResult");
                 Wasapi.Check(hr, "Process loopback activation");
-                Marshal.ReleaseComObject(op);
-                return (IAudioClient)o;
+                var client = o as IAudioClient;
+                if (client == null) throw new InvalidOperationException("App capture returned no audio client");
+                return client;
             }
             finally
             {
-                Marshal.FreeHGlobal(pv);
-                Marshal.FreeHGlobal(blob);
+                if (op != null) try { Marshal.ReleaseComObject(op); } catch { }
+                if (!pending)
+                {
+                    Marshal.FreeHGlobal(pv);
+                    Marshal.FreeHGlobal(blob);
+                }
             }
         }
-
         /// <summary>Allocates a WAVEFORMATEX (caller frees with FreeHGlobal).</summary>
         internal static IntPtr MakeFormat(bool useFloat, int rate)
         {

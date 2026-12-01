@@ -21,12 +21,17 @@ namespace GlumberLord
         [DllImport("rnnoise.dll", CallingConvention = CallingConvention.Cdecl)] internal static extern float rnnoise_process_frame(IntPtr st, float[] output, float[] input);
         [DllImport("rnnoise.dll", CallingConvention = CallingConvention.Cdecl)] static extern int rnnoise_get_frame_size();
 
+        static readonly object gate = new object();
+
         public static bool Available
         {
             get
             {
-                if (loaded == null) loaded = Load();
-                return loaded.Value;
+                lock (gate)
+                {
+                    if (loaded == null) loaded = Load();
+                    return loaded.Value;
+                }
             }
         }
 
@@ -65,10 +70,12 @@ namespace GlumberLord
         int fill;
 
         public Denoiser() { state = Rnnoise.rnnoise_create(IntPtr.Zero); }
+        public bool Ok { get { return state != IntPtr.Zero; } }
 
         /// <summary>Returns how many samples were written to output (needs room for n + FrameSize).</summary>
         public int Process(float[] input, int n, float[] output)
         {
+            if (state == IntPtr.Zero) { Array.Copy(input, output, n); return n; }
             int o = 0;
             for (int i = 0; i < n; i++)
             {
