@@ -15,6 +15,7 @@ namespace GlumberLord
         public bool Loopback;
         public string App;          // process name for per-app capture (e.g. "Spotify"); Id unused then
         public volatile float Volume = 1f;
+        public volatile bool NoiseCancel;   // mics/inputs only; can be flipped live
     }
 
     /// <summary>Interleaved stereo float FIFO.</summary>
@@ -116,6 +117,7 @@ namespace GlumberLord
         public readonly SourceConfig Config;
         public StereoRing Ring;
         public bool Dead;
+        public bool Waiting;          // app not running yet: retried quietly
         public bool Primed;
 
         IAudioClient client;
@@ -146,6 +148,7 @@ namespace GlumberLord
             capture = (IAudioCaptureClient)o;
             resampler = new StereoResampler(fmt.SampleRate, outRate);
             Ring = new StereoRing(outRate * 2); // 2 seconds max
+            if (!Config.Loopback) SetupVoice(outRate);
             Wasapi.Check(client.Start(), "Start capture");
         }
 
@@ -199,11 +202,56 @@ namespace GlumberLord
                 else ToStereo((byte*)data, n);
                 capture.ReleaseBuffer(frames);
 
+                if (voice != null) { PumpVoice(n); continue; }
                 int need = resampler.MaxOut(n) * 2;
                 if (res.Length < need) res = new float[need];
                 int outFrames = resampler.Process(tmp, n, res);
                 Ring.Write(res, outFrames);
             }
+        }
+
+        // ---- mic / instrument path: 48 kHz -> mono -> (RNNoise) -> output rate ----
+        StereoResampler voice;      // source rate -> 48 kHz
+        StereoResampler voiceOut;   // 48 kHz -> output rate
+        Denoiser denoiser;
+        float[] v48 = new float[0], mono = new float[0], clean = new float[0], st48 = new float[0];
+        double eL, eR;              // running channel energy, to pick the live side of one-sided inputs
+
+        void SetupVoice(int outRate)
+        {
+            voice = new StereoResampler(fmt.SampleRate, 48000);
+            voiceOut = new StereoResampler(48000, outRate);
+            if (Rnnoise.Available) denoiser = new Denoiser();
+        }
+
+        void PumpVoice(int n)
+        {
+            int need = voice.MaxOut(n);
+            if (v48.Length < need * 2) v48 = new float[need * 2];
+            if (mono.Length < need) { mono = new float[need]; clean = new float[need + Rnnoise.FrameSize]; }
+            int m = voice.Process(tmp, n, v48);
+
+            // smart mono: a guitar plugged into only one side of an interface stays at full volume
+            for (int i = 0; i < m; i++)
+            {
+                float L = v48[i * 2], R = v48[i * 2 + 1];
+                eL = eL * 0.9995 + L * L;
+                eR = eR * 0.9995 + R * R;
+                if (eL > eR * 100) mono[i] = L;
+                else if (eR > eL * 100) mono[i] = R;
+                else mono[i] = (L + R) * 0.5f;
+            }
+
+            float[] src = mono;
+            int cnt = m;
+            if (Config.NoiseCancel && denoiser != null) { cnt = denoiser.Process(mono, m, clean); src = clean; }
+
+            if (st48.Length < cnt * 2) st48 = new float[cnt * 2];
+            for (int i = 0; i < cnt; i++) { st48[i * 2] = src[i]; st48[i * 2 + 1] = src[i]; }
+            int outNeed = voiceOut.MaxOut(cnt) * 2;
+            if (res.Length < outNeed) res = new float[outNeed];
+            int outFrames = voiceOut.Process(st48, cnt, res);
+            Ring.Write(res, outFrames);
         }
 
         unsafe void ToStereo(byte* p, int frames)
@@ -253,6 +301,7 @@ namespace GlumberLord
             if (capture != null) { Marshal.ReleaseComObject(capture); capture = null; }
             if (client != null) { Marshal.ReleaseComObject(client); client = null; }
             if (wakeEvent != IntPtr.Zero) { CloseHandle(wakeEvent); wakeEvent = IntPtr.Zero; }
+            if (denoiser != null) { denoiser.Dispose(); denoiser = null; }
         }
     }
 
@@ -343,7 +392,12 @@ namespace GlumberLord
                         continue;
                     }
                     try { cs.Open(rate); }
-                    catch (Exception ex) { cs.Dead = true; cs.Close(); Say("Could not open '" + configs[i].Name + "': " + ex.Message); }
+                    catch (Exception ex)
+                    {
+                        cs.Dead = true; cs.Close();
+                        if (configs[i].App != null) cs.Waiting = true;
+                        else Say("Could not open '" + configs[i].Name + "': " + ex.Message);
+                    }
                 }
 
                 Wasapi.Check(outClient.Start(), "Start output");
@@ -353,6 +407,7 @@ namespace GlumberLord
                 int prime = rate * 25 / 1000;         // per-source jitter cushion
                 int tooMuch = rate * 200 / 1000;      // drift guard
                 var mix = new float[(int)bufFrames * 2];
+                int lastRetry = Environment.TickCount;
 
                 while (running)
                 {
@@ -360,7 +415,12 @@ namespace GlumberLord
                     {
                         if (s.Dead) continue;
                         try { s.Pump(); }
-                        catch (Exception ex) { s.Dead = true; Say("Lost '" + s.Config.Name + "': " + ex.Message); }
+                        catch (Exception ex)
+                        {
+                            s.Dead = true; s.Close();
+                            if (s.Config.App != null) s.Waiting = true;   // app closed: wait for it to come back
+                            else Say("Lost '" + s.Config.Name + "': " + ex.Message);
+                        }
                     }
 
                     uint pad;
@@ -400,6 +460,14 @@ namespace GlumberLord
                         Wasapi.Check(render.GetBuffer((uint)toWrite, out dst), "GetBuffer(render)");
                         WriteOut((byte*)dst, mix, toWrite, ofmt);
                         render.ReleaseBuffer((uint)toWrite, 0);
+                    }
+                    if (Environment.TickCount - lastRetry > 2000)
+                    {
+                        lastRetry = Environment.TickCount;
+                        foreach (var s in sources)
+                            if (s.Waiting)
+                                try { s.Open(rate); s.Dead = false; s.Waiting = false; s.Primed = false; }
+                                catch { s.Close(); }
                     }
                     Thread.Sleep(3);
                 }

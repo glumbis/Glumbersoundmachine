@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -181,6 +182,25 @@ namespace GlumberLord
                     return (int)kv.Key;
             }
             return (int)first;
+        }
+
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, int flags, StringBuilder sb, ref int size);
+
+        /// <summary>Full path of an app's exe (for its icon), or null.</summary>
+        public static string GetExePath(string name)
+        {
+            int pid = FindRootProcess(name);
+            if (pid == 0) return null;
+            IntPtr h = OpenProcess(0x1000, false, pid);
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                var sb = new StringBuilder(1024);
+                int size = sb.Capacity;
+                return QueryFullProcessImageNameW(h, 0, sb, ref size) ? sb.ToString() : null;
+            }
+            finally { CloseHandle(h); }
         }
 
         /// <summary>Activates an IAudioClient that captures only the given process tree.</summary>

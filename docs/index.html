@@ -136,6 +136,7 @@
       <div class="box">Discord<small>Input Device: CABLE Output</small></div>
     </div>
     <p>Flip on whatever you want your friends to hear: your mic, the sound card your guitar is plugged into, and apps like Spotify. You keep hearing Spotify in your headset like normal. A copy goes to Discord. Only Spotify's own sound gets copied, so your friends never hear themselves echo.</p>
+    <p>Your mic goes through <b>built-in AI noise cancellation</b> (RNNoise, open source). It removes keyboard clicks, fans and hum from your voice, but never from the music or your guitar.</p>
   </section>
 
   <section class="card">
@@ -144,16 +145,18 @@
     <ol class="steps">
       <li><b>Install VB-CABLE once.</b> Windows only lets drivers create a new microphone, so the "fake mic" is the free, well-known <a href="https://vb-audio.com/Cable/">VB-CABLE</a> driver. Run its installer as admin and reboot. The app tells you if it's missing.</li>
       <li><b>Run <code>GlumberLordSoundCombine.exe</code>.</b> If Windows says "Windows protected your PC" (the app isn't code-signed), click <i>More info → Run anyway</i>.</li>
-      <li><b>Flip on your mic, your guitar input and Spotify.</b> Apps show up once they've played something. Use the sliders so the music doesn't drown you out.</li>
-      <li><b>Press START.</b> The output is set to CABLE Input automatically. You can flip things on and off while it runs.</li>
-      <li><b>In Discord:</b> Settings → Voice &amp; Video → Input Device → <code>CABLE Output</code> (the banner's "Copy name" button copies it). Turn off Noise Suppression, Echo Cancellation and Automatic Gain Control, or Discord will eat your music and guitar.</li>
+      <li><b>Flip on your mic, your guitar input and Spotify.</b> Apps show up by themselves once they play something. Each one gets a volume slider, and mics get a noise-cancellation switch (leave it off for guitar).</li>
+      <li><b>Tap the big floppa.</b> It lights up and pulses with your sound. That means you're live. You can flip things on and off while it runs.</li>
+      <li><b>In Discord:</b> Settings → Voice &amp; Video → Input Device → <code>CABLE Output</code> (the "Copy name" button copies it). Turn off Discord's own Noise Suppression, Echo Cancellation and Automatic Gain Control. They'd eat your music and guitar, and our noise cancellation already cleans your mic.</li>
     </ol>
-    <img class="shot" src="screenshot.png" alt="Screenshot of GlumberLordSoundCombine: a brown window with on/off switches for mics, inputs and apps like Spotify, volume sliders, level meters and a big Stop button while it's live">
+    <img class="shot" src="screenshot.png" alt="Screenshot of GlumberLordSoundCombine: a dark brown window with a big glowing floppa button showing Live, a Discord-mic-ready status, and switches for mics with noise cancellation and apps like Spotify">
   </section>
 
   <section class="card">
     <img class="stick" src="art/glumbus.png" alt="">
     <h2>FAQ</h2>
+    <details><summary>Spotify keeps pausing by itself!</summary>
+      <p>That's Discord. When your Spotify account is linked to Discord, Discord pauses Spotify after you've been "talking" for 30 seconds, and music through your mic counts as talking. Fix: Discord â Settings â <b>Connections</b> â Spotify â click the <b>X</b> to disconnect it. Then it plays forever.</p></details>
     <details><summary>Spotify isn't in the list</summary>
       <p>Apps appear once they've made a sound. Hit play in Spotify, then click back on the app window (it checks for new apps automatically) or press ↻. Once you've turned Spotify on, it stays in the list even when it's closed.</p></details>
     <details><summary>Will my guitar sound card work?</summary>
@@ -164,8 +167,10 @@
       <p>Yes. The app only <i>copies</i> the sound. Spotify keeps playing in your headset as normal.</p></details>
     <details><summary>Why do I need VB-CABLE? Can't the app make the mic itself?</summary>
       <p>Creating a new audio device in Windows needs a signed kernel driver. VB-CABLE is exactly that, and it's free and widely used by streamers. GlumberLordSoundCombine does the mixing.</p></details>
+    <details><summary>How good is the noise cancellation?</summary>
+      <p>It uses <a href="https://github.com/xiph/rnnoise">RNNoise</a>, the free and open-source noise-suppression network from Xiph.Org and Mozilla. It runs locally on your CPU and uses about 4% of one core. It's great for keyboards, fans, PC hum and background chatter. It only touches inputs you switch it on for, never Spotify.</p></details>
     <details><summary>Is it safe? What does it send where?</summary>
-      <p>It never touches the internet. It's about 1,600 lines of C# you can read in the <a href="https://github.com/glumbis/Glumbersoundmachine/tree/main/src">src folder</a>, built with the C# compiler that ships with Windows (<code>build.cmd</code>). Settings are saved in <code>%APPDATA%\GlumberLordSoundCombine</code>.</p></details>
+      <p>It never touches the internet. It's about 2,400 lines of C# and XAML you can read in the <a href="https://github.com/glumbis/Glumbersoundmachine/tree/main/src">src folder</a>, built with the C# compiler that ships with Windows (<code>build.cmd</code>). Settings are saved in <code>%APPDATA%\GlumberLordSoundCombine</code>.</p></details>
     <details><summary>Which Windows do I need?</summary>
       <p>Mics and devices work on Windows 10 and 11. Capturing a single app (Spotify etc.) needs Windows 11.</p></details>
   </section>
