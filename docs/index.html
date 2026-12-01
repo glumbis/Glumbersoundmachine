@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GlumberLordSoundCombine – mic + PC sound in one Discord mic</title>
+<meta name="description" content="Combine your mic and your PC sound into one input for Discord. Free, tiny, brown, floppa-approved.">
+<link rel="icon" href="art/floppa-face.png">
+<style>
+  :root {
+    --dark: #2e1c10; --brown: #5c3a21; --mid: #8b5a2b; --caramel: #c48c4e;
+    --cream: #f4e6d0; --ink: #341e0e; --glow: #ffc45c;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; color: var(--cream); background: var(--dark);
+    font: 17px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+  }
+  /* wallpaper of floppas and glumbuses, built by the script at the bottom */
+  #wall { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+  #wall img { position: absolute; opacity: .2; border-radius: 10px; filter: sepia(.45); }
+  main { position: relative; z-index: 1; max-width: 980px; margin: 0 auto; padding: 0 20px 60px; }
+
+  header.hero {
+    margin-top: 28px; background: var(--brown); border: 4px solid var(--caramel); border-radius: 22px;
+    display: grid; grid-template-columns: 150px 1fr 230px; gap: 22px; align-items: center; padding: 22px;
+    box-shadow: 0 14px 0 #1d1109;
+  }
+  header.hero img { width: 100%; border-radius: 14px; border: 3px solid var(--glow); display: block; }
+  header.hero .glum { transform: rotate(-5deg); }
+  header.hero .flop { transform: rotate(4deg); }
+  h1 {
+    margin: 0; font-family: "Segoe UI Black", "Arial Black", Impact, sans-serif; font-weight: 900;
+    font-size: clamp(30px, 5vw, 50px); line-height: 1.02; color: var(--glow);
+    text-shadow: 3px 3px 0 #1d1109; letter-spacing: -.5px; overflow-wrap: anywhere;
+  }
+  .tag { margin: 10px 0 0; font-style: italic; color: var(--cream); }
+
+  .download {
+    margin: 34px auto 10px; text-align: center;
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 14px; text-decoration: none;
+    background: var(--mid); color: #fff; border: 3px solid var(--glow); border-radius: 18px;
+    padding: 18px 34px; font: 900 26px "Segoe UI Black", "Arial Black", sans-serif;
+    box-shadow: 0 8px 0 #1d1109; transition: transform .1s, box-shadow .1s;
+  }
+  .btn img { width: 52px; height: 52px; border-radius: 50%; border: 2px solid var(--glow); }
+  .btn:hover { transform: translateY(-3px) rotate(-1deg); box-shadow: 0 11px 0 #1d1109; }
+  .btn:active { transform: translateY(5px); box-shadow: 0 3px 0 #1d1109; }
+  .sub { margin-top: 14px; font-size: 14px; color: var(--caramel); }
+  .sub a { color: var(--glow); }
+
+  section.card {
+    margin-top: 30px; background: var(--cream); color: var(--ink); border: 4px solid var(--mid);
+    border-radius: 18px; padding: 24px 28px; position: relative;
+  }
+  section.card h2 { margin: 0 0 12px; font: 900 26px "Segoe UI Black", "Arial Black", sans-serif; color: var(--brown); }
+  section.card .stick { position: absolute; width: 64px; top: -26px; right: 18px; transform: rotate(10deg); border-radius: 10px; border: 3px solid var(--mid); }
+  section.card a { color: var(--mid); font-weight: 700; }
+  code { background: #e6cfae; padding: 1px 6px; border-radius: 6px; font-size: .92em; }
+
+  .diagram { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
+  .box { background: var(--brown); color: var(--cream); border-radius: 12px; padding: 10px 14px; font-weight: 700; text-align: center; min-width: 130px; }
+  .box small { display: block; font-weight: 400; color: var(--caramel); }
+  .box.hl { background: var(--mid); outline: 3px solid var(--glow); }
+  .arrow { font-size: 26px; color: var(--mid); font-weight: 900; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+
+  ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 0; }
+  ol.steps li { counter-increment: s; position: relative; padding: 10px 0 10px 58px; border-bottom: 2px dashed #d9bf98; }
+  ol.steps li:last-child { border-bottom: 0; }
+  ol.steps li::before {
+    content: counter(s); position: absolute; left: 0; top: 8px; width: 42px; height: 42px; border-radius: 50%;
+    background: var(--mid); color: #fff; font: 900 22px/42px "Arial Black", sans-serif; text-align: center;
+  }
+  .shot { width: 100%; max-width: 560px; display: block; margin: 6px auto 0; border-radius: 12px; border: 4px solid var(--brown); box-shadow: 0 10px 0 #c9a77a; }
+  details { padding: 10px 0; border-bottom: 2px dashed #d9bf98; }
+  details:last-child { border-bottom: 0; }
+  summary { cursor: pointer; font-weight: 800; color: var(--brown); }
+  footer { text-align: center; margin-top: 40px; color: var(--caramel); font-size: 14px; }
+  footer img { width: 40px; vertical-align: middle; border-radius: 8px; margin: 0 6px; }
+
+  .float { position: fixed; z-index: 2; width: 92px; border-radius: 12px; border: 3px solid var(--glow); pointer-events: none; }
+  .f1 { left: 12px; bottom: 18px; animation: bob 2.6s ease-in-out infinite; }
+  .f2 { right: 12px; bottom: 18px; width: 120px; animation: bob 3.1s ease-in-out infinite reverse; }
+  @keyframes bob { 0%,100% { transform: translateY(0) rotate(-6deg); } 50% { transform: translateY(-14px) rotate(6deg); } }
+  @media (max-width: 760px) {
+    header.hero { grid-template-columns: 1fr 1fr; }
+    header.hero > div { grid-column: 1 / -1; order: -1; }
+    .float { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { .float { animation: none; } }
+</style>
+</head>
+<body>
+<div id="wall" aria-hidden="true"></div>
+
+<main>
+  <header class="hero">
+    <img class="glum" src="art/glumbus.png" alt="glumbus">
+    <div>
+      <h1>GlumberLord&shy;SoundCombine</h1>
+      <p class="tag">Your mic + your PC sound = one input device. Talk <b>and</b> blast music to Discord at the same time. Brown. Free. Floppa-approved.</p>
+    </div>
+    <img class="flop" src="art/floppa.jpg" alt="floppa">
+  </header>
+
+  <div class="download">
+    <a class="btn" href="https://github.com/glumbis/Glumbersoundmachine/releases/latest/download/GlumberLordSoundCombine.exe">
+      <img src="art/floppa-face.png" alt="">Download for Windows
+    </a>
+    <div class="sub">
+      Windows 10 / 11 · ~600 KB · no install, just run the .exe ·
+      <a href="https://github.com/glumbis/Glumbersoundmachine/releases">all releases</a> ·
+      <a href="https://github.com/glumbis/Glumbersoundmachine">source code</a>
+    </div>
+  </div>
+
+  <section class="card">
+    <img class="stick" src="art/glumbus.png" alt="">
+    <h2>What it does</h2>
+    <div class="diagram">
+      <div class="stack">
+        <div class="box">Your mic<small>any microphone</small></div>
+        <div class="box">PC sound<small>music, games, YouTube…</small></div>
+      </div>
+      <div class="arrow">→</div>
+      <div class="box hl">GlumberLord<br>SoundCombine<small>mixes them, own volume each</small></div>
+      <div class="arrow">→</div>
+      <div class="box">CABLE Input<small>free virtual cable</small></div>
+      <div class="arrow">→</div>
+      <div class="box">Discord<small>Input Device: CABLE Output</small></div>
+    </div>
+    <p>Tick as many microphones and speaker outputs as you like. "PC sound" grabs exactly what that speaker/headset is playing. Everything gets mixed into one stream, and Discord just sees it as one microphone.</p>
+  </section>
+
+  <section class="card">
+    <img class="stick" src="art/floppa-face.png" alt="">
+    <h2>Setup (2 minutes)</h2>
+    <ol class="steps">
+      <li><b>Install VB-CABLE once.</b> Windows doesn't let normal apps make a brand-new microphone without a driver, so we use the free, well-known <a href="https://vb-audio.com/Cable/">VB-CABLE</a> driver as the "fake mic". Run its installer as admin and reboot.</li>
+      <li><b>Download and run <code>GlumberLordSoundCombine.exe</code>.</b> Windows might say "Windows protected your PC" because the app isn't code-signed. Click <i>More info → Run anyway</i>.</li>
+      <li><b>Tick your mic and the "PC sound" device</b> your music plays on. Set the volume sliders so the music doesn't drown you out.</li>
+      <li><b>Pick <code>CABLE Input</code></b> under "Send the combined sound to", then hit <b>START COMBINING</b>.</li>
+      <li><b>In Discord:</b> Settings → Voice &amp; Video → Input Device → <code>CABLE Output (VB-Audio Virtual Cable)</code>. Turn off Discord's Noise Suppression (Krisp) or it will eat your music.</li>
+    </ol>
+    <img class="shot" src="screenshot.png" alt="Screenshot of GlumberLordSoundCombine: a brown window with a list of mics and PC sound devices, volume sliders, an output picker and a big Start Combining button">
+  </section>
+
+  <section class="card">
+    <img class="stick" src="art/glumbus.png" alt="">
+    <h2>FAQ</h2>
+    <details><summary>My friends hear themselves echo!</summary>
+      <p>"PC sound" captures <i>everything</i> on that device, including Discord's voices. Fix: in Discord set <b>Output Device</b> to a different device than the one you tick as "PC sound" (e.g. play music on your speakers and listen to Discord on your headset), or in Windows Settings → System → Sound → Volume mixer, send your music app to a separate output and tick only that one.</p></details>
+    <details><summary>Can I hear the music myself too?</summary>
+      <p>Yes – the app only <i>copies</i> the PC sound, it doesn't take it away. You keep hearing everything normally.</p></details>
+    <details><summary>Why do I need VB-CABLE? Can't the app make the mic itself?</summary>
+      <p>Creating a real new audio device in Windows needs a signed kernel driver. VB-CABLE is exactly that, it's free, and lots of streamers already use it. GlumberLordSoundCombine does the mixing part.</p></details>
+    <details><summary>Is it safe? What does it send where?</summary>
+      <p>It never touches the internet. It's ~1,100 lines of C# you can read in the <a href="https://github.com/glumbis/Glumbersoundmachine/tree/main/src">src folder</a>, built with the C# compiler that ships with Windows (<code>build.cmd</code>). Settings are saved in <code>%APPDATA%\GlumberLordSoundCombine</code>.</p></details>
+    <details><summary>Does it work with OBS / Zoom / Teams / games?</summary>
+      <p>Anything that lets you choose a microphone can pick <code>CABLE Output</code>.</p></details>
+  </section>
+
+  <footer>
+    <img src="art/glumbus.png" alt=""> made with brown love by glumbis <img src="art/floppa-face.png" alt="">
+  </footer>
+</main>
+
+<img class="float f1" src="art/glumbus.png" alt="">
+<img class="float f2" src="art/floppa-face.png" alt="">
+
+<script>
+  // tile the background with randomly tilted floppas and glumbuses
+  (function () {
+    var wall = document.getElementById('wall');
+    var imgs = ['art/floppa-face.png', 'art/glumbus.png'];
+    var cell = 120, seed = 7;
+    function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    var cols = Math.ceil(screen.width / cell) + 2, rows = Math.ceil(screen.height / cell) + 2;
+    for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) {
+      var i = document.createElement('img');
+      i.src = imgs[(r + c) % 2];
+      i.alt = '';
+      var w = 70 + Math.round(rnd() * 20);
+      i.style.width = w + 'px';
+      i.style.left = (c * cell + (r % 2) * cell / 2 - 60 + rnd() * 16) + 'px';
+      i.style.top = (r * cell - 40 + rnd() * 16) + 'px';
+      i.style.transform = 'rotate(' + Math.round(rnd() * 50 - 25) + 'deg)';
+      wall.appendChild(i);
+    }
+  })();
+</script>
+</body>
+</html>

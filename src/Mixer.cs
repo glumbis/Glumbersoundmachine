@@ -1,0 +1,406 @@
+// GlumberLordSoundCombine - the mixing engine.
+// Captures any number of mics + "what you hear" (WASAPI loopback) and plays the
+// sum into one output device (e.g. VB-CABLE), which Discord then uses as a mic.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace GlumberLord
+{
+    public class SourceConfig
+    {
+        public string Id;
+        public string Name;
+        public bool Loopback;
+        public volatile float Volume = 1f;
+    }
+
+    /// <summary>Interleaved stereo float FIFO.</summary>
+    class StereoRing
+    {
+        readonly float[] buf;
+        int read, count; // in samples (2 per frame)
+        readonly object gate = new object();
+
+        public StereoRing(int frames) { buf = new float[frames * 2]; }
+
+        public int Frames { get { lock (gate) return count / 2; } }
+
+        public void Write(float[] src, int frames)
+        {
+            lock (gate)
+            {
+                int n = frames * 2;
+                for (int i = 0; i < n; i++)
+                {
+                    if (count == buf.Length) { read = (read + 1) % buf.Length; count--; } // overflow: drop oldest
+                    buf[(read + count) % buf.Length] = src[i];
+                    count++;
+                }
+            }
+        }
+
+        /// <summary>Adds up to `frames` frames (scaled by gain) into dst. Returns peak.</summary>
+        public float MixInto(float[] dst, int frames, float gain)
+        {
+            float peak = 0f;
+            lock (gate)
+            {
+                int n = Math.Min(frames * 2, count);
+                for (int i = 0; i < n; i++)
+                {
+                    float s = buf[read] * gain;
+                    dst[i] += s;
+                    float a = s < 0 ? -s : s;
+                    if (a > peak) peak = a;
+                    read = (read + 1) % buf.Length;
+                }
+                count -= n;
+            }
+            return peak;
+        }
+
+        public void Discard(int frames)
+        {
+            lock (gate)
+            {
+                int n = Math.Min(frames * 2, count);
+                read = (read + n) % buf.Length;
+                count -= n;
+            }
+        }
+    }
+
+    /// <summary>Tiny linear-interpolation resampler for interleaved stereo.</summary>
+    class StereoResampler
+    {
+        readonly double step;
+        double pos;
+        float lastL, lastR;
+        public readonly bool Passthrough;
+
+        public StereoResampler(int inRate, int outRate)
+        {
+            step = (double)inRate / outRate;
+            Passthrough = inRate == outRate;
+        }
+
+        public int MaxOut(int frames) { return (int)(frames / step) + 4; }
+
+        public int Process(float[] input, int frames, float[] output)
+        {
+            if (Passthrough) { Array.Copy(input, output, frames * 2); return frames; }
+            int o = 0;
+            while (pos < frames)
+            {
+                int i = (int)pos;
+                float f = (float)(pos - i);
+                float aL = i == 0 ? lastL : input[(i - 1) * 2];
+                float aR = i == 0 ? lastR : input[(i - 1) * 2 + 1];
+                float bL = input[i * 2], bR = input[i * 2 + 1];
+                output[o * 2] = aL + (bL - aL) * f;
+                output[o * 2 + 1] = aR + (bR - aR) * f;
+                o++;
+                pos += step;
+            }
+            pos -= frames;
+            if (frames > 0) { lastL = input[(frames - 1) * 2]; lastR = input[(frames - 1) * 2 + 1]; }
+            return o;
+        }
+    }
+
+    class CaptureSource
+    {
+        public readonly SourceConfig Config;
+        public StereoRing Ring;
+        public bool Dead;
+        public bool Primed;
+
+        IAudioClient client;
+        IAudioCaptureClient capture;
+        SampleFormat fmt;
+        StereoResampler resampler;
+        float[] tmp = new float[0], res = new float[0];
+
+        public CaptureSource(SourceConfig cfg) { Config = cfg; }
+
+        public void Open(int outRate)
+        {
+            client = Wasapi.ActivateClient(Config.Id);
+            IntPtr pf;
+            Wasapi.Check(client.GetMixFormat(out pf), "GetMixFormat");
+            try
+            {
+                fmt = SampleFormat.FromPointer(pf);
+                int flags = Config.Loopback ? Wasapi.StreamFlagsLoopback : 0;
+                Wasapi.Check(client.Initialize(Wasapi.ShareModeShared, flags, 2000000, 0, pf, IntPtr.Zero),
+                    "Initialize capture '" + Config.Name + "'");
+            }
+            finally { Wasapi.CoTaskMemFree(pf); }
+            Guid iid = Wasapi.IID_IAudioCaptureClient;
+            object o;
+            Wasapi.Check(client.GetService(ref iid, out o), "GetService(capture)");
+            capture = (IAudioCaptureClient)o;
+            resampler = new StereoResampler(fmt.SampleRate, outRate);
+            Ring = new StereoRing(outRate * 2); // 2 seconds max
+            Wasapi.Check(client.Start(), "Start capture");
+        }
+
+        public unsafe void Pump()
+        {
+            if (Dead) return;
+            while (true)
+            {
+                uint packet;
+                Wasapi.Check(capture.GetNextPacketSize(out packet), "GetNextPacketSize");
+                if (packet == 0) break;
+                IntPtr data; uint frames, flags; ulong a, b;
+                Wasapi.Check(capture.GetBuffer(out data, out frames, out flags, out a, out b), "GetBuffer");
+                int n = (int)frames;
+                if (tmp.Length < n * 2) tmp = new float[n * 2];
+                if ((flags & Wasapi.BufferFlagsSilent) != 0) Array.Clear(tmp, 0, n * 2);
+                else ToStereo((byte*)data, n);
+                capture.ReleaseBuffer(frames);
+
+                int need = resampler.MaxOut(n) * 2;
+                if (res.Length < need) res = new float[need];
+                int outFrames = resampler.Process(tmp, n, res);
+                Ring.Write(res, outFrames);
+            }
+        }
+
+        unsafe void ToStereo(byte* p, int frames)
+        {
+            int ch = fmt.Channels;
+            const float k = 0.7071f;
+            for (int i = 0; i < frames; i++)
+            {
+                byte* fr = p + i * fmt.BlockAlign;
+                float L, R;
+                if (ch == 1) { L = R = Read(fr); }
+                else
+                {
+                    L = Read(fr);
+                    R = Read(fr + fmt.BytesPerSample);
+                    if (ch > 2) // simple surround downmix: FL FR FC LFE BL BR SL SR
+                    {
+                        float c = Read(fr + 2 * fmt.BytesPerSample) * k;
+                        L += c; R += c;
+                        for (int j = 4; j < ch && j < 8; j++)
+                        {
+                            float s = Read(fr + j * fmt.BytesPerSample) * k;
+                            if ((j & 1) == 0) L += s; else R += s;
+                        }
+                    }
+                }
+                tmp[i * 2] = L;
+                tmp[i * 2 + 1] = R;
+            }
+        }
+
+        unsafe float Read(byte* q)
+        {
+            if (fmt.IsFloat) return *(float*)q;
+            switch (fmt.BytesPerSample)
+            {
+                case 2: return *(short*)q / 32768f;
+                case 3: return ((q[0] << 8) | (q[1] << 16) | (q[2] << 24)) / 2147483648f;
+                case 4: return *(int*)q / 2147483648f;
+                default: return 0f;
+            }
+        }
+
+        public void Close()
+        {
+            try { if (client != null) client.Stop(); } catch { }
+            if (capture != null) { Marshal.ReleaseComObject(capture); capture = null; }
+            if (client != null) { Marshal.ReleaseComObject(client); client = null; }
+        }
+    }
+
+    public class Mixer
+    {
+        [DllImport("winmm.dll")] static extern int timeBeginPeriod(int ms);
+        [DllImport("winmm.dll")] static extern int timeEndPeriod(int ms);
+
+        public event Action<string> Message;   // info / warnings
+        public event Action<string> Failed;    // engine stopped because of an error
+        public volatile float MasterVolume = 1f;
+
+        Thread thread;
+        volatile bool running;
+        List<SourceConfig> configs;
+        string outputId;
+        float[] levels = new float[0];
+        readonly object levelGate = new object();
+
+        public bool Running { get { return running; } }
+
+        public void Start(List<SourceConfig> sources, string outputDeviceId)
+        {
+            if (running) return;
+            configs = new List<SourceConfig>(sources);
+            outputId = outputDeviceId;
+            lock (levelGate) levels = new float[configs.Count + 1];
+            running = true;
+            thread = new Thread(Run) { IsBackground = true, Name = "GlumberMixer", Priority = ThreadPriority.Highest };
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+        }
+
+        public void Stop()
+        {
+            running = false;
+            if (thread != null) { thread.Join(2000); thread = null; }
+        }
+
+        /// <summary>Peak levels since last call: one per source, then master.</summary>
+        public float[] TakeLevels()
+        {
+            lock (levelGate)
+            {
+                var copy = (float[])levels.Clone();
+                Array.Clear(levels, 0, levels.Length);
+                return copy;
+            }
+        }
+
+        void Say(string s) { var h = Message; if (h != null) h(s); }
+
+        unsafe void Run()
+        {
+            timeBeginPeriod(1);
+            var sources = new List<CaptureSource>();
+            IAudioClient outClient = null;
+            IAudioRenderClient render = null;
+            string error = null;
+            try
+            {
+                outClient = Wasapi.ActivateClient(outputId);
+                IntPtr pf;
+                Wasapi.Check(outClient.GetMixFormat(out pf), "GetMixFormat(output)");
+                SampleFormat ofmt;
+                try
+                {
+                    ofmt = SampleFormat.FromPointer(pf);
+                    Wasapi.Check(outClient.Initialize(Wasapi.ShareModeShared, 0, 1000000, 0, pf, IntPtr.Zero), "Initialize output");
+                }
+                finally { Wasapi.CoTaskMemFree(pf); }
+                uint bufFrames;
+                Wasapi.Check(outClient.GetBufferSize(out bufFrames), "GetBufferSize");
+                Guid iid = Wasapi.IID_IAudioRenderClient;
+                object o;
+                Wasapi.Check(outClient.GetService(ref iid, out o), "GetService(render)");
+                render = (IAudioRenderClient)o;
+
+                int rate = ofmt.SampleRate;
+                for (int i = 0; i < configs.Count; i++)
+                {
+                    var cs = new CaptureSource(configs[i]);
+                    sources.Add(cs);
+                    if (configs[i].Loopback && configs[i].Id == outputId)
+                    {
+                        cs.Dead = true;
+                        Say("Skipped '" + configs[i].Name + "': it's the output device itself (that would echo forever).");
+                        continue;
+                    }
+                    try { cs.Open(rate); }
+                    catch (Exception ex) { cs.Dead = true; cs.Close(); Say("Could not open '" + configs[i].Name + "': " + ex.Message); }
+                }
+
+                Wasapi.Check(outClient.Start(), "Start output");
+                Say("Combining " + sources.FindAll(s => !s.Dead).Count + " source(s) -> output @ " + ofmt);
+
+                int target = rate * 50 / 1000;        // keep ~50 ms queued at the output
+                int prime = rate * 25 / 1000;         // per-source jitter cushion
+                int tooMuch = rate * 200 / 1000;      // drift guard
+                var mix = new float[(int)bufFrames * 2];
+
+                while (running)
+                {
+                    foreach (var s in sources)
+                    {
+                        if (s.Dead) continue;
+                        try { s.Pump(); }
+                        catch (Exception ex) { s.Dead = true; Say("Lost '" + s.Config.Name + "': " + ex.Message); }
+                    }
+
+                    uint pad;
+                    Wasapi.Check(outClient.GetCurrentPadding(out pad), "GetCurrentPadding");
+                    int toWrite = Math.Min(target - (int)pad, (int)bufFrames - (int)pad);
+                    if (toWrite > 0)
+                    {
+                        Array.Clear(mix, 0, toWrite * 2);
+                        float[] peaks = new float[sources.Count + 1];
+                        for (int i = 0; i < sources.Count; i++)
+                        {
+                            var s = sources[i];
+                            if (s.Dead) continue;
+                            int have = s.Ring.Frames;
+                            if (!s.Primed && have >= prime) s.Primed = true;
+                            if (!s.Primed) continue;
+                            if (have > tooMuch) s.Ring.Discard(have - prime * 2);
+                            if (have < toWrite) s.Primed = false; // ran dry: rebuild cushion after this read
+                            peaks[i] = s.Ring.MixInto(mix, toWrite, s.Config.Volume);
+                        }
+
+                        float mv = MasterVolume, mpeak = 0f;
+                        for (int i = 0; i < toWrite * 2; i++)
+                        {
+                            float v = mix[i] * mv;
+                            if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
+                            mix[i] = v;
+                            float a = v < 0 ? -v : v;
+                            if (a > mpeak) mpeak = a;
+                        }
+                        peaks[sources.Count] = mpeak;
+                        lock (levelGate)
+                            for (int i = 0; i < peaks.Length && i < levels.Length; i++)
+                                if (peaks[i] > levels[i]) levels[i] = peaks[i];
+
+                        IntPtr dst;
+                        Wasapi.Check(render.GetBuffer((uint)toWrite, out dst), "GetBuffer(render)");
+                        WriteOut((byte*)dst, mix, toWrite, ofmt);
+                        render.ReleaseBuffer((uint)toWrite, 0);
+                    }
+                    Thread.Sleep(3);
+                }
+            }
+            catch (Exception ex) { error = ex.Message; }
+            finally
+            {
+                foreach (var s in sources) s.Close();
+                if (outClient != null) { try { outClient.Stop(); } catch { } }
+                if (render != null) Marshal.ReleaseComObject(render);
+                if (outClient != null) Marshal.ReleaseComObject(outClient);
+                timeEndPeriod(1);
+                running = false;
+            }
+            if (error != null) { var h = Failed; if (h != null) h(error); }
+        }
+
+        static unsafe void WriteOut(byte* p, float[] mix, int frames, SampleFormat f)
+        {
+            int ch = f.Channels, bps = f.BytesPerSample;
+            for (int i = 0; i < frames; i++)
+            {
+                float L = mix[i * 2], R = mix[i * 2 + 1];
+                byte* fr = p + i * f.BlockAlign;
+                for (int c = 0; c < ch; c++)
+                {
+                    float v = ch == 1 ? (L + R) * 0.5f : c == 0 ? L : c == 1 ? R : 0f;
+                    byte* q = fr + c * bps;
+                    if (f.IsFloat) *(float*)q = v;
+                    else if (bps == 2) *(short*)q = (short)(v * 32767f);
+                    else if (bps == 4) *(int*)q = (int)(v * 2147483647.0);
+                    else if (bps == 3)
+                    {
+                        int s = (int)(v * 8388607f);
+                        q[0] = (byte)s; q[1] = (byte)(s >> 8); q[2] = (byte)(s >> 16);
+                    }
+                }
+            }
+        }
+    }
+}
