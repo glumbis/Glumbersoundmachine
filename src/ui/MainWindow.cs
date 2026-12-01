@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -21,7 +22,7 @@ namespace GlumberLord
 {
     static class Program
     {
-        public const string Version = "1.2.1";
+        public const string Version = "1.3";
 
         [STAThread]
         static void Main()
@@ -108,6 +109,11 @@ namespace GlumberLord
         Button micChipAction;
         StackPanel voiceList, appList, deviceList, outputList;
         StackPanel pickerList;
+        CheckBox earrapeToggle;
+        TranslateTransform faceShake;
+        Brush glowNormal;
+        bool earrape;
+        readonly Random shakeRnd = new Random();
         Border picker;
         TranslateTransform pickerY;
         Slider masterSlider;
@@ -166,6 +172,8 @@ namespace GlumberLord
             powerScale = F<ScaleTransform>("PowerScale");
             glowScale = F<ScaleTransform>("GlowScale");
             faceScale = F<ScaleTransform>("FaceScale");
+            faceShake = F<TranslateTransform>("FaceShake");
+            earrapeToggle = F<CheckBox>("EarrapeToggle");
             ringSpin = F<RotateTransform>("RingSpin");
             chevronRotate = F<RotateTransform>("ChevronRotate");
             glow = F<Ellipse>("Glow");
@@ -228,6 +236,10 @@ namespace GlumberLord
                 }
                 else Open("https://vb-audio.com/Cable/");
             };
+
+            earrapeToggle.Checked += (s, e) => SetEarrape(true);
+            earrapeToggle.Unchecked += (s, e) => SetEarrape(false);
+            SourceInitialized += (s, e) => RegisterEarrapeHotkey();
 
             F<Button>("AdvancedToggle").Click += (s, e) =>
             {
@@ -680,8 +692,7 @@ namespace GlumberLord
             powerIcon.Foreground = on ? Res("AccentText") : Res("Text");
             if (on)
             {
-                var stroke = new LinearGradientBrush(Color.FromRgb(0xFF, 0xD3, 0x8A), Color.FromArgb(0, 0xE9, 0xA7, 0x5A), 0);
-                ring.Stroke = stroke;
+                ring.Stroke = RingBrush();
                 ringSpin.BeginAnimation(RotateTransform.AngleProperty,
                     new DoubleAnimation(0, 360, TimeSpan.FromSeconds(2.4)) { RepeatBehavior = RepeatBehavior.Forever });
             }
@@ -697,14 +708,14 @@ namespace GlumberLord
         void UpdateStateText()
         {
             int n = rows.Count(r => r.Switch.IsChecked == true);
-            string title = live ? "Live" : "Off";
+            string title = live ? (earrape ? "EARRAPE" : "Live") : "Off";
             string sub = live
                 ? (n == 0 ? "Nothing switched on yet" : "Discord hears " + n + (n == 1 ? " source" : " sources"))
                 : "Tap floppa to go live";
             if (stateText.Text != title)
             {
                 stateText.Text = title;
-                stateText.Foreground = live ? Res("Accent") : Res("Text");
+                stateText.Foreground = live ? (earrape ? new SolidColorBrush(Color.FromRgb(0xFF, 0x6A, 0x4A)) : Res("Accent")) : Res("Text");
                 stateText.Opacity = 0;
                 Animate(stateText, UIElement.OpacityProperty, 1, 300);
             }
@@ -717,6 +728,7 @@ namespace GlumberLord
             {
                 masterLevel *= 0.85;
                 if (faceScale.ScaleX != 1) { faceScale.ScaleX = faceScale.ScaleY = 1; }
+                if (faceShake.X != 0) { faceShake.X = faceShake.Y = 0; }
                 return;
             }
             var lv = mixer.TakeLevels();
@@ -729,6 +741,12 @@ namespace GlumberLord
             if (lv.Length > 0) masterLevel = Math.Max(Shape(lv[lv.Length - 1]), masterLevel * 0.9);
             glowScale.ScaleX = glowScale.ScaleY = 0.86 + masterLevel * 0.22;
             faceScale.ScaleX = faceScale.ScaleY = 1 + masterLevel * 0.045;
+            if (earrape)
+            {
+                double amp = 2 + masterLevel * 6;
+                faceShake.X = (shakeRnd.NextDouble() * 2 - 1) * amp;
+                faceShake.Y = (shakeRnd.NextDouble() * 2 - 1) * amp;
+            }
         }
 
         static double Shape(float peak)
@@ -736,6 +754,58 @@ namespace GlumberLord
             if (peak <= 0.0001f) return 0;
             double db = 20 * Math.Log10(peak);   // -50..0 dB -> 0..1
             return Math.Max(0, Math.Min(1, (db + 50) / 50));
+        }
+
+        // =================== earrape ===================
+
+        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
+        [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        const int HotkeyId = 0x4752;
+
+        void RegisterEarrapeHotkey()
+        {
+            var h = new WindowInteropHelper(this).Handle;
+            HwndSource.FromHwnd(h).AddHook(HotkeyHook);
+            // Ctrl+Shift+E, works while you're in a game
+            if (!RegisterHotKey(h, HotkeyId, 0x0002 | 0x0004 | 0x4000, 0x45))
+                earrapeToggle.ToolTip = "Bass boost + way too much gain. (Ctrl+Shift+E is taken by another app.)";
+        }
+
+        IntPtr HotkeyHook(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
+        {
+            if (msg == 0x0312 && w.ToInt32() == HotkeyId)
+            {
+                earrapeToggle.IsChecked = earrapeToggle.IsChecked != true;
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        void SetEarrape(bool on)
+        {
+            earrape = on;
+            mixer.Earrape = on;
+            if (glowNormal == null) glowNormal = glow.Fill;
+            if (on)
+            {
+                var red = new RadialGradientBrush();
+                red.GradientStops.Add(new GradientStop(Color.FromArgb(0xCC, 0xE2, 0x49, 0x2A), 0.55));
+                red.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xE2, 0x49, 0x2A), 1));
+                glow.Fill = red;
+            }
+            else glow.Fill = glowNormal;
+            if (live) ring.Stroke = RingBrush();
+            stateText.Text = "";
+            UpdateStateText();
+            if (on) ShowToast(live ? "EARRAPE ON. Floppa is screaming. Ctrl+Shift+E to stop." : "Earrape armed. It kicks in when you go live.");
+            else ShowToast("Earrape off. Peace restored.");
+        }
+
+        Brush RingBrush()
+        {
+            return earrape
+                ? new LinearGradientBrush(Color.FromRgb(0xFF, 0x8A, 0x6A), Color.FromArgb(0, 0xE2, 0x49, 0x2A), 0)
+                : new LinearGradientBrush(Color.FromRgb(0xFF, 0xD3, 0x8A), Color.FromArgb(0, 0xE9, 0xA7, 0x5A), 0);
         }
 
         // =================== sheet / toast ===================
@@ -971,6 +1041,7 @@ namespace GlumberLord
             if (rows.Count > 0) SaveSettings();
             mixer.Stop();
             CompositionTarget.Rendering -= OnFrame;
+            try { UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyId); } catch { }
             base.OnClosing(e);
         }
     }

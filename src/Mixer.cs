@@ -313,6 +313,8 @@ namespace GlumberLord
         public event Action<string> Message;   // info / warnings
         public event Action<string> Failed;    // engine stopped because of an error
         public volatile float MasterVolume = 1f;
+        public volatile bool Earrape;          // the funny button: bass boost + huge gain + hard clip + crunch
+        float bassL, bassR;
 
         Thread thread;
         volatile bool running;
@@ -443,9 +445,20 @@ namespace GlumberLord
                         }
 
                         float mv = MasterVolume, mpeak = 0f;
+                        bool er = Earrape;
                         for (int i = 0; i < toWrite * 2; i++)
                         {
                             float v = mix[i] * mv;
+                            if (er)
+                            {
+                                // ~150 Hz one-pole lowpass per channel = the bass we boost
+                                if ((i & 1) == 0) { bassL += 0.02f * (v - bassL); v += bassL * 5f; }
+                                else { bassR += 0.02f * (v - bassR); v += bassR * 5f; }
+                                v *= 16f;                                   // +24 dB
+                                if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
+                                v = (float)Math.Round(v * 12f) / 12f;        // crunchy bitcrush
+                                v *= 0.95f;
+                            }
                             if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
                             mix[i] = v;
                             float a = v < 0 ? -v : v;

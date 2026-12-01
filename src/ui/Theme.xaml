@@ -244,6 +244,48 @@
     </Setter>
   </Style>
 
+  <!-- the earrape chip -->
+  <Style x:Key="DangerChip" TargetType="CheckBox">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="Foreground" Value="#F0A08A"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="B" CornerRadius="16" Padding="14,6" BorderThickness="1" RenderTransformOrigin="0.5,0.5">
+            <Border.Background><SolidColorBrush x:Name="BG" Color="#1FD9482B"/></Border.Background>
+            <Border.BorderBrush><SolidColorBrush x:Name="BR" Color="#66D9482B"/></Border.BorderBrush>
+            <Border.RenderTransform><ScaleTransform x:Name="S"/></Border.RenderTransform>
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Trigger.EnterActions><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="S" Storyboard.TargetProperty="ScaleX" To="1.06" Duration="0:0:0.15"/>
+                <DoubleAnimation Storyboard.TargetName="S" Storyboard.TargetProperty="ScaleY" To="1.06" Duration="0:0:0.15"/>
+              </Storyboard></BeginStoryboard></Trigger.EnterActions>
+              <Trigger.ExitActions><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="S" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15"/>
+                <DoubleAnimation Storyboard.TargetName="S" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15"/>
+              </Storyboard></BeginStoryboard></Trigger.ExitActions>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter Property="Foreground" Value="White"/>
+              <Trigger.EnterActions><BeginStoryboard><Storyboard>
+                <ColorAnimation Storyboard.TargetName="BG" Storyboard.TargetProperty="Color" To="#E2492A" Duration="0:0:0.15"/>
+                <ColorAnimation Storyboard.TargetName="BR" Storyboard.TargetProperty="Color" To="#FFB199" Duration="0:0:0.15"/>
+              </Storyboard></BeginStoryboard></Trigger.EnterActions>
+              <Trigger.ExitActions><BeginStoryboard><Storyboard>
+                <ColorAnimation Storyboard.TargetName="BG" Storyboard.TargetProperty="Color" To="#1FD9482B" Duration="0:0:0.2"/>
+                <ColorAnimation Storyboard.TargetName="BR" Storyboard.TargetProperty="Color" To="#66D9482B" Duration="0:0:0.2"/>
+              </Storyboard></BeginStoryboard></Trigger.ExitActions>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key="Section" TargetType="TextBlock">
     <Setter Property="FontFamily" Value="{StaticResource Ui}"/>
     <Setter Property="FontSize" Value="11"/>
