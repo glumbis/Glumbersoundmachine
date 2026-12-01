@@ -21,7 +21,7 @@ namespace GlumberLord
 {
     static class Program
     {
-        public const string Version = "1.2";
+        public const string Version = "1.2.1";
 
         [STAThread]
         static void Main()
@@ -94,7 +94,7 @@ namespace GlumberLord
         Dictionary<string, string> settings = new Dictionary<string, string>();
         string selectedOutput;
         string signature = "";
-        bool loading, live, advancedOpen, sheetOpen;
+        bool loading, live, advancedOpen, sheetOpen, pickerOpen;
         double masterLevel;
 
         readonly Grid root;
@@ -107,6 +107,9 @@ namespace GlumberLord
         TextBlock powerIcon, stateText, stateSub, micChipIcon, micChipTitle, micChipSub, masterText, toastText, versionText;
         Button micChipAction;
         StackPanel voiceList, appList, deviceList, outputList;
+        StackPanel pickerList;
+        Border picker;
+        TranslateTransform pickerY;
         Slider masterSlider;
         CheckBox autoStart;
         TranslateTransform sheetX, toastY;
@@ -132,7 +135,7 @@ namespace GlumberLord
             mixer.Message += m => Dispatcher.BeginInvoke(new Action(() => { if (!m.StartsWith("Live!")) ShowToast(m); }));
             mixer.Failed += m => Dispatcher.BeginInvoke(new Action(() => { ShowToast("Stopped: " + m); SetLive(false); }));
             restartTimer.Tick += (s, e) => { restartTimer.Stop(); if (live) StartMixer(); };
-            pollTimer.Tick += (s, e) => { if (IsActive && !sheetOpen) RefreshSources(false); };
+            pollTimer.Tick += (s, e) => { if (IsActive && !sheetOpen && !pickerOpen) RefreshSources(false); };
             toastTimer.Tick += (s, e) => { toastTimer.Stop(); HideToast(); };
             CompositionTarget.Rendering += OnFrame;
 
@@ -188,6 +191,9 @@ namespace GlumberLord
             dim = F<Border>("Dim");
             sheet = F<Border>("Sheet");
             sheetX = F<TranslateTransform>("SheetX");
+            picker = F<Border>("Picker");
+            pickerY = F<TranslateTransform>("PickerY");
+            pickerList = F<StackPanel>("PickerList");
             toast = F<Border>("Toast");
             toastY = F<TranslateTransform>("ToastY");
             toastText = F<TextBlock>("ToastText");
@@ -200,7 +206,9 @@ namespace GlumberLord
             F<Button>("MinButton").Click += (s, e) => WindowState = WindowState.Minimized;
             F<Button>("SettingsButton").Click += (s, e) => OpenSheet(true);
             F<Button>("SheetClose").Click += (s, e) => OpenSheet(false);
-            dim.MouseLeftButtonDown += (s, e) => OpenSheet(false);
+            dim.MouseLeftButtonDown += (s, e) => { OpenSheet(false); OpenPicker(false); };
+            F<Button>("AddAppButton").Click += (s, e) => OpenPicker(true);
+            F<Button>("PickerClose").Click += (s, e) => OpenPicker(false);
 
             powerButton.MouseEnter += (s, e) => Pop(powerScale, 1.04);
             powerButton.MouseLeave += (s, e) => Pop(powerScale, 1.0);
@@ -267,7 +275,8 @@ namespace GlumberLord
             }
             catch (Exception ex) { ShowToast("Couldn't list audio devices: " + ex.Message); return; }
 
-            var runningApps = new HashSet<string>(apps, StringComparer.OrdinalIgnoreCase);
+            var runningApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in Process.GetProcesses()) { try { runningApps.Add(p.ProcessName); } catch { } finally { p.Dispose(); } }
             foreach (var kv in settings)
                 if (kv.Key.StartsWith("src:A|") && kv.Value.StartsWith("1"))
                 {
@@ -308,9 +317,9 @@ namespace GlumberLord
             else
             {
                 foreach (var a in apps)
-                    AddRow(appList, SourceKind.App, "A|" + a.ToLowerInvariant(), null, a, Pretty(a),
+                    AddRow(appList, SourceKind.App, "A|" + a.ToLowerInvariant(), null, a, AppCapture.Describe(a),
                         runningApps.Contains(a) ? "Only this app's sound" : "Not running · connects when it starts", "", AppIcon(a), firstRun && a.ToLowerInvariant() == "spotify", false);
-                if (apps.Count == 0) appList.Children.Add(Empty("Play something in Spotify (or any app) and it pops up here."));
+                if (apps.Count == 0) appList.Children.Add(Empty("Apps pop up here when they play. Or tap Add app to pick any open app."));
             }
 
             foreach (var d in outs)
@@ -739,10 +748,95 @@ namespace GlumberLord
                 dim.Visibility = Visibility.Visible;
                 sheet.Visibility = Visibility.Visible;
             }
-            Animate(dim, UIElement.OpacityProperty, open ? 1 : 0, 250);
+            if (open || !pickerOpen) Animate(dim, UIElement.OpacityProperty, open ? 1 : 0, 250);
             var a = new DoubleAnimation(open ? 0 : 360, Dur(open ? 320 : 240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-            if (!open) a.Completed += (s, e) => { if (!sheetOpen) { dim.Visibility = Visibility.Collapsed; sheet.Visibility = Visibility.Collapsed; } };
+            if (!open) a.Completed += (s, e) => { if (!sheetOpen) { sheet.Visibility = Visibility.Collapsed; if (!pickerOpen) dim.Visibility = Visibility.Collapsed; } };
             sheetX.BeginAnimation(TranslateTransform.XProperty, a);
+        }
+
+        void OpenPicker(bool open)
+        {
+            pickerOpen = open;
+            if (open)
+            {
+                BuildPicker();
+                dim.Visibility = Visibility.Visible;
+                picker.Visibility = Visibility.Visible;
+                Animate(dim, UIElement.OpacityProperty, 1, 250);
+            }
+            else if (!sheetOpen) Animate(dim, UIElement.OpacityProperty, 0, 250);
+            var a = new DoubleAnimation(open ? 0 : 560, Dur(open ? 340 : 240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            if (!open) a.Completed += (s, e) => { if (!pickerOpen) { picker.Visibility = Visibility.Collapsed; if (!sheetOpen) dim.Visibility = Visibility.Collapsed; } };
+            pickerY.BeginAnimation(TranslateTransform.YProperty, a);
+        }
+
+        void BuildPicker()
+        {
+            pickerList.Children.Clear();
+            List<AppCapture.OpenApp> apps;
+            try { apps = AppCapture.ListOpenApps(); } catch (Exception ex) { ShowToast("Couldn't list apps: " + ex.Message); return; }
+            if (apps.Count == 0) pickerList.Children.Add(Empty("No open apps found."));
+            int i = 0;
+            foreach (var app in apps)
+            {
+                var a = app;
+                string key = "A|" + a.Process.ToLowerInvariant();
+                bool added = rows.Exists(r => r.Key == key && r.Switch.IsChecked == true);
+                var b = new Border
+                {
+                    CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 8, 12, 8), Margin = new Thickness(0, 0, 0, 6),
+                    Background = new SolidColorBrush(Color.FromRgb(0x34, 0x22, 0x16)), Cursor = added ? Cursors.Arrow : Cursors.Hand
+                };
+                var g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var icon = AppIcon(a.Process);
+                var av = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(16), Background = Res("Surface") };
+                if (icon != null) av.Child = new Image { Source = icon, Width = 20, Height = 20 };
+                else av.Child = new TextBlock { Text = "\uE8D6", FontFamily = (FontFamily)Obj("Icons"), FontSize = 13, Foreground = Res("Accent"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                g.Children.Add(av);
+                var name = new TextBlock { Text = a.Display, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 10, 0) };
+                Grid.SetColumn(name, 1);
+                g.Children.Add(name);
+                var tag = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 2, 8, 3), VerticalAlignment = VerticalAlignment.Center,
+                    Background = added ? Res("GoodSoft") : a.Playing ? Res("AccentSoft") : Brushes.Transparent };
+                tag.Child = new TextBlock { Text = added ? "Added" : a.Playing ? "Playing" : "Open", FontSize = 11, FontWeight = FontWeights.SemiBold,
+                    Foreground = added ? Res("Good") : a.Playing ? Res("Accent") : Res("Muted") };
+                Grid.SetColumn(tag, 2);
+                g.Children.Add(tag);
+                b.Child = g;
+                if (!added)
+                {
+                    var bg = (SolidColorBrush)b.Background;
+                    b.MouseEnter += (s, e) => bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromRgb(0x42, 0x2C, 0x1D), Dur(120)));
+                    b.MouseLeave += (s, e) => bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromRgb(0x34, 0x22, 0x16), Dur(180)));
+                    b.MouseLeftButtonUp += (s, e) => AddApp(a);
+                }
+                b.Opacity = 0;
+                Animate(b, UIElement.OpacityProperty, 1, 260, Math.Min(i++, 12) * 25);
+                pickerList.Children.Add(b);
+            }
+        }
+
+        void AddApp(AppCapture.OpenApp a)
+        {
+            string key = "A|" + a.Process.ToLowerInvariant();
+            string old;
+            int vol = 100, v;
+            if (settings.TryGetValue("src:" + key, out old) && old.Contains("|") && int.TryParse(old.Split('|')[1], out v)) vol = v;
+            var existing = rows.Find(r => r.Key == key);
+            if (existing != null)
+            {
+                OpenPicker(false);
+                existing.Switch.IsChecked = true;
+                ShowToast(a.Display + " switched on.");
+                return;
+            }
+            settings["src:" + key] = "1|" + vol;
+            OpenPicker(false);
+            RefreshSources(true);
+            ShowToast(a.Display + " added." + (a.Playing ? "" : " It joins the mix as soon as it plays."));
         }
 
         void ShowToast(string text)

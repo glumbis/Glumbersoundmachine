@@ -103,7 +103,15 @@
         <StackPanel Margin="20,0,14,8">
           <TextBlock Text="VOICE &amp; INSTRUMENTS" Style="{StaticResource Section}"/>
           <StackPanel x:Name="VoiceList"/>
-          <TextBlock Text="APPS" Style="{StaticResource Section}"/>
+          <Grid>
+            <TextBlock Text="APPS" Style="{StaticResource Section}"/>
+            <Button x:Name="AddAppButton" Style="{StaticResource Pill}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,6" Padding="10,4">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE710;" FontFamily="{StaticResource Icons}" FontSize="10" VerticalAlignment="Center"/>
+                <TextBlock Text="Add app" Margin="6,0,0,0" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </Grid>
           <StackPanel x:Name="AppList"/>
           <Button x:Name="AdvancedToggle" Style="{StaticResource Link}" Margin="4,14,0,6" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal">
@@ -185,6 +193,28 @@
               </StackPanel>
             </StackPanel>
           </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </Border>
+
+    <!-- app picker (bottom sheet) -->
+    <Border x:Name="Picker" VerticalAlignment="Bottom" Height="520" CornerRadius="20" Background="{StaticResource Surface}" Visibility="Collapsed"
+            BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+      <Border.RenderTransform><TranslateTransform x:Name="PickerY" Y="560"/></Border.RenderTransform>
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid Margin="20,14,10,4">
+          <StackPanel>
+            <TextBlock Text="Add an app" FontFamily="{StaticResource Display}" FontSize="18" FontWeight="Bold"/>
+            <TextBlock Text="Everything that's open, even if it's not playing yet" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,2,0,0"/>
+          </StackPanel>
+          <Button x:Name="PickerClose" Style="{StaticResource IconButton}" Content="&#xE8BB;" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+        </Grid>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,8,6,14" Focusable="False">
+          <StackPanel x:Name="PickerList" Margin="20,0,14,6"/>
         </ScrollViewer>
       </Grid>
     </Border>

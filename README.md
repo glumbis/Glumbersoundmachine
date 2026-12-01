@@ -27,7 +27,7 @@ Talk, play <i>and</i> blast music at the same time, with AI noise cancellation o
 
 - **Tap the floppa** to go live. It glows and pulses with your sound.
 - **Voice & instruments**: any recording device, like mics, a sound card's line-in or an audio interface with a guitar. Mics get a **noise cancellation** switch, powered by [RNNoise](https://github.com/xiph/rnnoise). A guitar on only one side of a stereo interface is centered automatically.
-- **Apps**: only one app's sound (Spotify, a browser, a game). You keep hearing it, and Discord voices never get mixed in, so there's no echo. Apps pop up on their own once they play, and turned-on apps connect automatically when they start. Needs Windows 11.
+- **Apps**: only one app's sound (Spotify, a browser, a game). You keep hearing it, and Discord voices never get mixed in, so there's no echo. Apps pop up on their own once they play, or tap **+ Add app** to pick any open app, even if it's silent. Turned-on apps connect automatically when they start. Needs Windows 11.
 - **Advanced**: everything a whole speaker or headset plays.
 - Every switch, slider and noise toggle works live. The output is set to the VB-CABLE fake mic automatically, and the app remembers everything and can go live on launch.
 

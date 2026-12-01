@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -149,6 +150,53 @@ namespace GlumberLord
             }
             names.Sort(StringComparer.OrdinalIgnoreCase);
             return names;
+        }
+
+        public class OpenApp { public string Process; public string Display; public bool Playing; }
+
+        static readonly string[] Hidden = { "explorer", "textinputhost", "applicationframehost", "systemsettings", "shellexperiencehost",
+            "searchhost", "startmenuexperiencehost", "lockapp", "widgets", "msedgewebview2", "taskmgr", "windowsterminal", "conhost" };
+
+        /// <summary>Every app with a window (plus anything playing sound), playing ones first.</summary>
+        public static List<OpenApp> ListOpenApps()
+        {
+            var playing = new HashSet<string>(ListAudioApps(), StringComparer.OrdinalIgnoreCase);
+            var seen = new Dictionary<string, OpenApp>(StringComparer.OrdinalIgnoreCase);
+            int self = Process.GetCurrentProcess().Id;
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    string n = p.ProcessName, low = n.ToLowerInvariant();
+                    if (p.Id == self || seen.ContainsKey(n) || Array.IndexOf(Never, low) >= 0 || Array.IndexOf(Hidden, low) >= 0) continue;
+                    bool windowed = p.MainWindowHandle != IntPtr.Zero && !string.IsNullOrEmpty(p.MainWindowTitle);
+                    if (!windowed && !playing.Contains(n) && low != "spotify") continue;
+                    seen[n] = new OpenApp { Process = n, Playing = playing.Contains(n) };
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            foreach (var a in seen.Values) a.Display = Describe(a.Process);
+            return seen.Values.OrderByDescending(a => a.Playing).ThenBy(a => a.Display, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        static readonly Dictionary<string, string> names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Friendly app name ("Google Chrome" instead of "chrome").</summary>
+        public static string Describe(string process)
+        {
+            string d;
+            if (names.TryGetValue(process, out d)) return d;
+            d = null;
+            try
+            {
+                string path = GetExePath(process);
+                if (path != null) d = FileVersionInfo.GetVersionInfo(path).FileDescription;
+            }
+            catch { }
+            if (string.IsNullOrWhiteSpace(d) || d.Length > 40) d = char.ToUpperInvariant(process[0]) + process.Substring(1);
+            else names[process] = d = d.Trim();
+            return d;
         }
 
         /// <summary>Finds the top process of an app (e.g. the main Spotify.exe) so its whole tree is captured.</summary>
