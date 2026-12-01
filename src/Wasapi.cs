@@ -220,15 +220,19 @@ namespace GlumberLord
 
         internal static IAudioClient ActivateClient(string deviceId)
         {
+            return (IAudioClient)ActivateOn(deviceId, IID_IAudioClient);
+        }
+
+        internal static object ActivateOn(string deviceId, Guid iid)
+        {
             var en = NewEnumerator();
             IMMDevice dev;
             Check(en.GetDevice(deviceId, out dev), "GetDevice");
-            Guid iid = IID_IAudioClient;
             object o;
             Check(dev.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out o), "Activate");
             Marshal.ReleaseComObject(dev);
             Marshal.ReleaseComObject(en);
-            return (IAudioClient)o;
+            return o;
         }
     }
 }

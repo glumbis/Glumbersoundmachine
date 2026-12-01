@@ -13,6 +13,7 @@ namespace GlumberLord
         public string Id;
         public string Name;
         public bool Loopback;
+        public string App;          // process name for per-app capture (e.g. "Spotify"); Id unused then
         public volatile float Volume = 1f;
     }
 
@@ -127,6 +128,7 @@ namespace GlumberLord
 
         public void Open(int outRate)
         {
+            if (Config.App != null) { OpenApp(outRate); return; }
             client = Wasapi.ActivateClient(Config.Id);
             IntPtr pf;
             Wasapi.Check(client.GetMixFormat(out pf), "GetMixFormat");
@@ -145,6 +147,40 @@ namespace GlumberLord
             resampler = new StereoResampler(fmt.SampleRate, outRate);
             Ring = new StereoRing(outRate * 2); // 2 seconds max
             Wasapi.Check(client.Start(), "Start capture");
+        }
+
+        IntPtr wakeEvent;
+        [DllImport("kernel32.dll")] static extern IntPtr CreateEvent(IntPtr a, bool manual, bool initial, string name);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        void OpenApp(int outRate)
+        {
+            int pid = AppCapture.FindRootProcess(Config.App);
+            if (pid == 0) throw new InvalidOperationException(Config.App + " isn't running");
+            client = AppCapture.ActivateProcessLoopback(pid);
+            int flags = Wasapi.StreamFlagsLoopback | AppCapture.StreamFlagsEventCallback;
+            int hr = 0;
+            foreach (bool useFloat in new[] { true, false })
+            {
+                IntPtr pf = AppCapture.MakeFormat(useFloat, outRate);
+                try
+                {
+                    hr = client.Initialize(Wasapi.ShareModeShared, flags, 2000000, 0, pf, IntPtr.Zero);
+                    if (hr >= 0) { fmt = SampleFormat.FromPointer(pf); break; }
+                }
+                finally { Marshal.FreeHGlobal(pf); }
+            }
+            Wasapi.Check(hr, "Initialize app capture '" + Config.App + "'");
+            // event mode is required for process loopback; we still just poll, the event is only signalled
+            wakeEvent = CreateEvent(IntPtr.Zero, false, false, null);
+            client.SetEventHandle(wakeEvent);
+            Guid iid = Wasapi.IID_IAudioCaptureClient;
+            object o;
+            Wasapi.Check(client.GetService(ref iid, out o), "GetService(app capture)");
+            capture = (IAudioCaptureClient)o;
+            resampler = new StereoResampler(fmt.SampleRate, outRate);
+            Ring = new StereoRing(outRate * 2);
+            Wasapi.Check(client.Start(), "Start app capture");
         }
 
         public unsafe void Pump()
@@ -216,6 +252,7 @@ namespace GlumberLord
             try { if (client != null) client.Stop(); } catch { }
             if (capture != null) { Marshal.ReleaseComObject(capture); capture = null; }
             if (client != null) { Marshal.ReleaseComObject(client); client = null; }
+            if (wakeEvent != IntPtr.Zero) { CloseHandle(wakeEvent); wakeEvent = IntPtr.Zero; }
         }
     }
 
@@ -310,7 +347,7 @@ namespace GlumberLord
                 }
 
                 Wasapi.Check(outClient.Start(), "Start output");
-                Say("Combining " + sources.FindAll(s => !s.Dead).Count + " source(s) -> output @ " + ofmt);
+                Say("Live! Mixing " + sources.FindAll(s => !s.Dead).Count + " source(s) into your fake mic (" + ofmt + ").");
 
                 int target = rate * 50 / 1000;        // keep ~50 ms queued at the output
                 int prime = rate * 25 / 1000;         // per-source jitter cushion

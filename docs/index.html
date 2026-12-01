@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GlumberLordSoundCombine – mic + PC sound in one Discord mic</title>
-<meta name="description" content="Combine your mic and your PC sound into one input for Discord. Free, tiny, brown, floppa-approved.">
+<meta name="description" content="Combine your mic, instruments and apps like Spotify into one input for Discord. Free, tiny, brown, floppa-approved.">
 <link rel="icon" href="art/floppa-face.png">
 <style>
   :root {
@@ -103,7 +103,7 @@
     <img class="glum" src="art/glumbus.png" alt="glumbus">
     <div>
       <h1>GlumberLord&shy;SoundCombine</h1>
-      <p class="tag">Your mic + your PC sound = one input device. Talk <b>and</b> blast music to Discord at the same time. Brown. Free. Floppa-approved.</p>
+      <p class="tag">Your mic + guitar + Spotify = one mic for Discord. Talk, play <b>and</b> blast music at the same time. Brown. Free. Floppa-approved.</p>
     </div>
     <img class="flop" src="art/floppa.jpg" alt="floppa">
   </header>
@@ -124,8 +124,9 @@
     <h2>What it does</h2>
     <div class="diagram">
       <div class="stack">
-        <div class="box">Your mic<small>any microphone</small></div>
-        <div class="box">PC sound<small>music, games, YouTube…</small></div>
+        <div class="box">Your mic<small>headset, USB mic…</small></div>
+        <div class="box">Guitar / line in<small>sound card, audio interface</small></div>
+        <div class="box">Spotify (or any app)<small>only that app's sound</small></div>
       </div>
       <div class="arrow">→</div>
       <div class="box hl">GlumberLord<br>SoundCombine<small>mixes them, own volume each</small></div>
@@ -134,35 +135,39 @@
       <div class="arrow">→</div>
       <div class="box">Discord<small>Input Device: CABLE Output</small></div>
     </div>
-    <p>Tick as many microphones and speaker outputs as you like. "PC sound" grabs exactly what that speaker/headset is playing. Everything gets mixed into one stream, and Discord just sees it as one microphone.</p>
+    <p>Flip on whatever you want your friends to hear: your mic, the sound card your guitar is plugged into, and apps like Spotify. You keep hearing Spotify in your headset like normal. A copy goes to Discord. Only Spotify's own sound gets copied, so your friends never hear themselves echo.</p>
   </section>
 
   <section class="card">
     <img class="stick" src="art/floppa-face.png" alt="">
     <h2>Setup (2 minutes)</h2>
     <ol class="steps">
-      <li><b>Install VB-CABLE once.</b> Windows doesn't let normal apps make a brand-new microphone without a driver, so we use the free, well-known <a href="https://vb-audio.com/Cable/">VB-CABLE</a> driver as the "fake mic". Run its installer as admin and reboot.</li>
-      <li><b>Download and run <code>GlumberLordSoundCombine.exe</code>.</b> Windows might say "Windows protected your PC" because the app isn't code-signed. Click <i>More info → Run anyway</i>.</li>
-      <li><b>Tick your mic and the "PC sound" device</b> your music plays on. Set the volume sliders so the music doesn't drown you out.</li>
-      <li><b>Pick <code>CABLE Input</code></b> under "Send the combined sound to", then hit <b>START COMBINING</b>.</li>
-      <li><b>In Discord:</b> Settings → Voice &amp; Video → Input Device → <code>CABLE Output (VB-Audio Virtual Cable)</code>. Turn off Discord's Noise Suppression (Krisp) or it will eat your music.</li>
+      <li><b>Install VB-CABLE once.</b> Windows only lets drivers create a new microphone, so the "fake mic" is the free, well-known <a href="https://vb-audio.com/Cable/">VB-CABLE</a> driver. Run its installer as admin and reboot. The app tells you if it's missing.</li>
+      <li><b>Run <code>GlumberLordSoundCombine.exe</code>.</b> If Windows says "Windows protected your PC" (the app isn't code-signed), click <i>More info → Run anyway</i>.</li>
+      <li><b>Flip on your mic, your guitar input and Spotify.</b> Apps show up once they've played something. Use the sliders so the music doesn't drown you out.</li>
+      <li><b>Press START.</b> The output is set to CABLE Input automatically. You can flip things on and off while it runs.</li>
+      <li><b>In Discord:</b> Settings → Voice &amp; Video → Input Device → <code>CABLE Output</code> (the banner's "Copy name" button copies it). Turn off Noise Suppression, Echo Cancellation and Automatic Gain Control, or Discord will eat your music and guitar.</li>
     </ol>
-    <img class="shot" src="screenshot.png" alt="Screenshot of GlumberLordSoundCombine: a brown window with a list of mics and PC sound devices, volume sliders, an output picker and a big Start Combining button">
+    <img class="shot" src="screenshot.png" alt="Screenshot of GlumberLordSoundCombine: a brown window with on/off switches for mics, inputs and apps like Spotify, volume sliders, level meters and a big Stop button while it's live">
   </section>
 
   <section class="card">
     <img class="stick" src="art/glumbus.png" alt="">
     <h2>FAQ</h2>
+    <details><summary>Spotify isn't in the list</summary>
+      <p>Apps appear once they've made a sound. Hit play in Spotify, then click back on the app window (it checks for new apps automatically) or press ↻. Once you've turned Spotify on, it stays in the list even when it's closed.</p></details>
+    <details><summary>Will my guitar sound card work?</summary>
+      <p>If Windows shows it as a recording device, yes. It appears under "Your voice + instruments". A PC's built-in "Line In" is often disabled: Sound settings → More sound settings → Recording → right-click → Show Disabled Devices → Enable. If you use an amp-sim program, capture that program under Apps instead, to get the processed tone.</p></details>
     <details><summary>My friends hear themselves echo!</summary>
-      <p>"PC sound" captures <i>everything</i> on that device, including Discord's voices. Fix: in Discord set <b>Output Device</b> to a different device than the one you tick as "PC sound" (e.g. play music on your speakers and listen to Discord on your headset), or in Windows Settings → System → Sound → Volume mixer, send your music app to a separate output and tick only that one.</p></details>
+      <p>Use <b>Apps</b> (e.g. Spotify) instead of "Advanced: capture a whole speaker / headset". Capturing a whole device also picks up Discord's voices.</p></details>
     <details><summary>Can I hear the music myself too?</summary>
-      <p>Yes – the app only <i>copies</i> the PC sound, it doesn't take it away. You keep hearing everything normally.</p></details>
+      <p>Yes. The app only <i>copies</i> the sound. Spotify keeps playing in your headset as normal.</p></details>
     <details><summary>Why do I need VB-CABLE? Can't the app make the mic itself?</summary>
-      <p>Creating a real new audio device in Windows needs a signed kernel driver. VB-CABLE is exactly that, it's free, and lots of streamers already use it. GlumberLordSoundCombine does the mixing part.</p></details>
+      <p>Creating a new audio device in Windows needs a signed kernel driver. VB-CABLE is exactly that, and it's free and widely used by streamers. GlumberLordSoundCombine does the mixing.</p></details>
     <details><summary>Is it safe? What does it send where?</summary>
-      <p>It never touches the internet. It's ~1,100 lines of C# you can read in the <a href="https://github.com/glumbis/Glumbersoundmachine/tree/main/src">src folder</a>, built with the C# compiler that ships with Windows (<code>build.cmd</code>). Settings are saved in <code>%APPDATA%\GlumberLordSoundCombine</code>.</p></details>
-    <details><summary>Does it work with OBS / Zoom / Teams / games?</summary>
-      <p>Anything that lets you choose a microphone can pick <code>CABLE Output</code>.</p></details>
+      <p>It never touches the internet. It's about 1,600 lines of C# you can read in the <a href="https://github.com/glumbis/Glumbersoundmachine/tree/main/src">src folder</a>, built with the C# compiler that ships with Windows (<code>build.cmd</code>). Settings are saved in <code>%APPDATA%\GlumberLordSoundCombine</code>.</p></details>
+    <details><summary>Which Windows do I need?</summary>
+      <p>Mics and devices work on Windows 10 and 11. Capturing a single app (Spotify etc.) needs Windows 11.</p></details>
   </section>
 
   <footer>
